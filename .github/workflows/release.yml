@@ -95,4 +95,5 @@ jobs:
           gh release create "${GITHUB_REF_NAME}" release-assets/* \
             --title "PocketDesk v$v" \
             --generate-notes \
-            --latest
+            --latest \
+          || gh release upload "${GITHUB_REF_NAME}" release-assets/* --clobber
