@@ -41,6 +41,8 @@ import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 
 import java.io.File;
@@ -231,6 +233,34 @@ public class MainActivity extends Activity {
                         + "</div></body></html>";
                 view.loadDataWithBaseURL(null, html, "text/html", "utf-8", null);
                 Toast.makeText(MainActivity.this, "连接失败，请检查电脑端服务是否启动", Toast.LENGTH_LONG).show();
+            }
+
+            @Override
+            public void onReceivedError(WebView view, int errorCode, String description,
+                                        String failingUrl) {
+                // API < 23（Android 5.x）走这个老重载，同样给出错误页，避免白屏
+                super.onReceivedError(view, errorCode, description, failingUrl);
+                if (!failingUrl.equals(currentUrl)) {
+                    return;  // 子资源失败不打扰
+                }
+                String safe = failingUrl.replace("'", "\\'");
+                String html = "<!doctype html><html><head><meta charset='utf-8'>"
+                        + "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+                        + "<style>body{margin:0;height:100vh;background:#0a0f1c;color:#dbe6ff;"
+                        + "font-family:sans-serif;display:flex;align-items:center;justify-content:center}"
+                        + ".c{text-align:center;padding:32px}"
+                        + ".h{font-size:17px;font-weight:700;margin-bottom:10px}"
+                        + ".p{font-size:13px;color:#8b9ab8;line-height:1.9;margin-bottom:24px}"
+                        + "button{min-width:160px;height:44px;border-radius:13px;border:0;color:#fff;"
+                        + "font-size:14px;font-weight:700;"
+                        + "background:linear-gradient(135deg,#4d6bff,#7c6cff)}"
+                        + "</style></head><body><div class='c'>"
+                        + "<div class='h'>连接不上电脑</div>"
+                        + "<div class='p'>请确认电脑端服务已启动、防火墙已放行<br>"
+                        + "公网模式需电脑所在宽带支持 IPv6</div>"
+                        + "<button onclick=\"location.href='" + safe + "'\">重新连接</button>"
+                        + "</div></body></html>";
+                view.loadDataWithBaseURL(null, html, "text/html", "utf-8", null);
             }
         });
         webView.setWebChromeClient(new WebChromeClient() {
@@ -433,7 +463,13 @@ public class MainActivity extends Activity {
         }
         String fileName = url.contains("asset=") ? "" : "PocketDesk-update.apk";
         // 文件名取代理地址里 asset 参数指向的原始文件名
-        String decoded = java.net.URLDecoder.decode(url, java.nio.charset.StandardCharsets.UTF_8);
+        // 注意：decode(String, Charset) 重载是 API 33 才有的，低版本会 NoSuchMethodError，必须用 UTF-8 字符串重载
+        String decoded = url;
+        try {
+            decoded = java.net.URLDecoder.decode(url, "UTF-8");
+        } catch (Exception ignore) {
+            // 解码失败就用原始 url
+        }
         int a = decoded.indexOf("asset=");
         if (a >= 0) {
             String asset = decoded.substring(a + 6);
@@ -473,13 +509,14 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** 打开扫码页（先确认相机权限）。 */
+    /** 打开扫码页（先确认相机权限）。ContextCompat/ActivityCompat 兼容 Android 5.0（API 21）。 */
     private void startScan() {
-        if (checkSelfPermission(android.Manifest.permission.CAMERA)
+        if (ContextCompat.checkSelfPermission(this, android.Manifest.permission.CAMERA)
                 == android.content.pm.PackageManager.PERMISSION_GRANTED) {
             openScanner();
         } else {
-            requestPermissions(new String[]{android.Manifest.permission.CAMERA}, REQ_CAMERA);
+            ActivityCompat.requestPermissions(this,
+                    new String[]{android.Manifest.permission.CAMERA}, REQ_CAMERA);
         }
     }
 

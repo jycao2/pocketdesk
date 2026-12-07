@@ -33,3 +33,6 @@ keystore.properties
 Thumbs.db
 .DS_Store
 .playwright-cli/
+
+# ---- WorkBuddy 项目级配置与 skill（不上传） ----
+.workbuddy/

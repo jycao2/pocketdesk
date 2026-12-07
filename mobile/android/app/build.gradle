@@ -8,7 +8,7 @@ android {
 
     defaultConfig {
         applicationId 'com.pocketdesk.app'
-        minSdk 24
+        minSdk 21  // Android 5.0
         targetSdk 34
         versionCode 10032
         versionName '1.0.32'

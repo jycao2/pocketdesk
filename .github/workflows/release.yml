@@ -1,6 +1,10 @@
 name: Release
 
-# 推送 v* 标签触发发布：构建 PC exe 与 Android APK 两个包，并创建 GitHub Release
+# 推送 v* 标签触发发布：共 4 个包
+#   - PocketDesk-vX-win64.exe    Windows 10/11 64 位（Python 3.12 + PySide6/Qt6）
+#   - PocketDesk-vX-win7-64.exe  Windows 7/8/8.1 64 位（Python 3.8 + PySide2/Qt5）
+#   - PocketDesk-vX-win7-32.exe  Windows 7/8/8.1 32 位（Python 3.8 x86 + PySide2/Qt5）
+#   - PocketDesk-vX-android.apk  Android 5.0+（minSdk 21）
 on:
   push:
     tags:
@@ -10,8 +14,8 @@ permissions:
   contents: write
 
 jobs:
-  build-pc:
-    name: PC (Windows exe)
+  build-pc-win64:
+    name: PC Win10/11 64-bit
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -42,8 +46,76 @@ jobs:
           path: PocketDesk-*-win64.exe
           retention-days: 5
 
+  # Win7/8 兼容包（64 位）：Python 3.8 是最后支持 Win7 的版本，
+  # PySide2/Qt 5.15 是最后支持 Win7 的 Qt；PyInstaller 用 5.x（6.x 起不再保证 Win7 可运行）
+  build-pc-win7-64:
+    name: PC Win7/8 64-bit
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.8'
+
+      - name: Install dependencies
+        run: pip install PySide2==5.15.2.1 pyinstaller==5.13.2 pillow
+
+      - name: Build exe
+        env:
+          PD_SKIP_BUMP: '1'
+          PYTHONIOENCODING: 'utf-8'
+        run: python pc/build_pc.py
+
+      - name: Rename artifact
+        shell: pwsh
+        run: |
+          $v = (Get-Content VERSION).Trim()
+          Move-Item dist/PocketDesk.exe "PocketDesk-v$v-win7-64.exe"
+          Write-Host "artifact: PocketDesk-v$v-win7-64.exe"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pocketdesk-win7-64
+          path: PocketDesk-*-win7-64.exe
+          retention-days: 5
+
+  # Win7/8 兼容包（32 位）：32 位 Python 打包，可跑在 32/64 位 Win7 上
+  build-pc-win7-32:
+    name: PC Win7/8 32-bit
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.8'
+          architecture: x86
+
+      - name: Install dependencies
+        run: pip install PySide2==5.15.2.1 pyinstaller==5.13.2 pillow
+
+      - name: Build exe
+        env:
+          PD_SKIP_BUMP: '1'
+          PYTHONIOENCODING: 'utf-8'
+        run: python pc/build_pc.py
+
+      - name: Rename artifact
+        shell: pwsh
+        run: |
+          $v = (Get-Content VERSION).Trim()
+          Move-Item dist/PocketDesk.exe "PocketDesk-v$v-win7-32.exe"
+          Write-Host "artifact: PocketDesk-v$v-win7-32.exe"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pocketdesk-win7-32
+          path: PocketDesk-*-win7-32.exe
+          retention-days: 5
+
   build-android:
-    name: Android (APK)
+    name: Android 5.0+ (APK)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -76,7 +148,7 @@ jobs:
 
   release:
     name: Create GitHub Release
-    needs: [build-pc, build-android]
+    needs: [build-pc-win64, build-pc-win7-64, build-pc-win7-32, build-android]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

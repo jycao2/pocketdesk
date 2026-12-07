@@ -14,16 +14,18 @@ print("search box:", dlg.search is not None)
 print("list widget:", dlg.list is not None)
 
 # 注入假程序项，验证勾选收集
+items = []
 for name, path in [("微信", "C:\\WeChat.exe"), ("Chrome", "C:\\chrome.exe")]:
     it = pc_app.QListWidgetItem(name)
     it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
     it.setCheckState(Qt.Unchecked)
     it.setData(Qt.UserRole, path)
     dlg.list.addItem(it)
-    dlg._items.append((name.lower(), path.lower(), it))
+    dlg._items.append((name.lower(), path.lower(), it, path.lower() in dlg._existing_paths))
+    items.append(it)
 
-# 勾选第一项
-dlg.list.item(0).setCheckState(Qt.Checked)
+# 勾选第一项（微信）
+items[0].setCheckState(Qt.Checked)
 dlg._confirm()
 print("picked:", dlg.picked)
 assert dlg.picked == [("微信", "C:\\WeChat.exe")], dlg.picked

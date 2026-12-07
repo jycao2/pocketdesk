@@ -15,24 +15,11 @@ import urllib.request
 import webbrowser
 from pathlib import Path
 
-from PySide6.QtCore import (
-    Property, QEasingCurve, QFileInfo, QPropertyAnimation, QPoint, QPointF, QRect, QRectF, QSignalBlocker,
-    QSize, Qt, QThread, QTimer, Signal,
-)
-from PySide6.QtGui import (
-    QBrush, QColor, QFont, QFontMetrics, QIcon, QLinearGradient, QPainter, QPen, QPixmap, QPolygonF,
-)
-from PySide6.QtWidgets import (
-    QAbstractButton, QApplication, QButtonGroup, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
-    QInputDialog, QLayout, QMainWindow, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSlider,
-    QStackedWidget, QStyle, QStyleOptionButton, QVBoxLayout, QWidget, QGraphicsDropShadowEffect,
-    QFileDialog, QListWidget, QListWidgetItem, QAbstractItemView, QFileIconProvider, QGridLayout,
-    QSizePolicy,
-)
-
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "server"))
+
+from qt import *  # noqa: F401,F403,E402 — PySide6（Win10+ 主包）/ PySide2（Win7 兼容包）统一导入层
 
 from server import main as srv  # noqa: E402
 
@@ -787,6 +774,22 @@ def ver_tuple(v: str) -> tuple[int, ...]:
     return tuple(int(x) for x in m.group(1).split(".")) if m else (0,)
 
 
+def _pc_asset_name(ver: str) -> str | None:
+    """按当前系统挑选合适的 PC 安装包：
+    Win10/11 → win64（PySide6 主包）；Win7/8/8.1 → win7-64 / win7-32（PySide2 兼容包）。
+    非 Windows 返回 None。"""
+    if os.name != "nt":
+        return None
+    try:
+        win_ver = sys.getwindowsversion().major  # type: ignore[attr-defined]
+    except Exception:
+        win_ver = 10
+    if win_ver >= 10:
+        return f"PocketDesk-v{ver}-win64.exe"
+    import platform
+    return f"PocketDesk-v{ver}-win7-{'64' if platform.machine().endswith('64') else '32'}.exe"
+
+
 def fetch_latest_release(timeout: int = 10) -> dict | None:
     """查询 GitHub 最新 Release（内部复用服务端实现，含 atom feed 限流兜底）。"""
     try:
@@ -797,13 +800,14 @@ def fetch_latest_release(timeout: int = 10) -> dict | None:
         return None
     ver = info["version"]
     base = f"https://github.com/{GH_REPO}/releases/download/{info['tag']}"
+    pc_name = _pc_asset_name(ver)
     return {
         "tag": info["tag"],
         "ver": ver,
         "notes": info["notes"],
         "html_url": info["htmlUrl"] or f"https://github.com/{GH_REPO}/releases",
-        "pc_asset": {"name": f"PocketDesk-v{ver}-win64.exe",
-                     "browser_download_url": f"{base}/PocketDesk-v{ver}-win64.exe"},
+        "pc_asset": {"name": pc_name,
+                     "browser_download_url": f"{base}/{pc_name}"} if pc_name else None,
         "apk_asset": {"name": f"PocketDesk-v{ver}-android.apk",
                       "browser_download_url": f"{base}/PocketDesk-v{ver}-android.apk"},
     }
@@ -1125,6 +1129,8 @@ class AppPickerDialog(RoundDialog):
         self.list = QListWidget()
         self.list.setSelectionMode(QAbstractItemView.NoSelection)
         self.list.setIconSize(QSize(20, 20))
+        # 横向滚动条永不出现（状态占位与列表内容宽度对齐视口即可）
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.list.setStyleSheet(
             "QListWidget{background:#0a1120;border:1px solid #24314f;border-radius:10px;padding:4px;}"
             "QListWidget::item{color:#dbe6ff;padding:5px 8px;border-radius:6px;}"
@@ -1154,7 +1160,7 @@ class AppPickerDialog(RoundDialog):
         sv.addWidget(self._status_sub)
         self._status_item = QListWidgetItem()
         self._status_item.setFlags(self._status_item.flags() & ~Qt.ItemIsEnabled)
-        self._status_item.setSizeHint(QSize(self.list.width() - 8, 210))
+        self._status_item.setSizeHint(QSize(360, 220))
         self.list.addItem(self._status_item)
         self.list.setItemWidget(self._status_item, self._status)
 
@@ -1180,6 +1186,17 @@ class AppPickerDialog(RoundDialog):
         lay.addLayout(btns)
         self.setFixedHeight(480)
 
+    def showEvent(self, event) -> None:  # noqa: N802 — Qt 命名
+        super().showEvent(event)
+        # 布局完成后让状态占位贴合视口：无滚动条、内容垂直水平居中
+        QTimer.singleShot(0, self._fit_status)
+
+    def _fit_status(self) -> None:
+        vp = self.list.viewport()
+        self._status.setFixedSize(max(200, vp.width() - 2), max(160, vp.height() - 2))
+        self._status_item.setSizeHint(self._status.size())
+        self.list.scrollToTop()
+
     def _on_scanned(self, apps: list) -> None:
         # 移除状态占位
         row = self.list.row(self._status_item)
@@ -1194,7 +1211,7 @@ class AppPickerDialog(RoundDialog):
             self._status_icon.update()
             self._status_title.setText("暂无程序")
             self._status_sub.setText("可点左下角「手动选择…」自行添加")
-            self._status_item.setSizeHint(QSize(self.list.width() - 8, 210))
+            self._fit_status()
             self.list.addItem(self._status_item)
             self.list.setItemWidget(self._status_item, self._status)
             return

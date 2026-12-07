@@ -1,6 +1,6 @@
 # PocketDesk · 掌中桌面
 
-用手机控制电脑。电脑端是深色卡片风格的桌面软件（PySide6），手机端是真正可安装的 APK（Android WebView）；两端通过同一 Wi‑Fi 局域网直连，**不经过任何外部服务器**。
+用手机控制电脑。电脑端是深色卡片风格的桌面软件（PySide6 / PySide2 双兼容，支持 Win7~Win11），手机端是真正可安装的 APK（Android WebView，兼容 Android 5.0+）；两端通过同一 Wi‑Fi 局域网直连，**不经过任何外部服务器**。
 
 ## 界面预览
 
@@ -35,12 +35,16 @@
 
 ## 下载安装
 
-到 [Releases](https://github.com/jycao2/pocketdesk/releases) 下载对应安装包（每次发布两个包，版本号一致）：
+到 [Releases](https://github.com/jycao2/pocketdesk/releases) 下载对应安装包（每次发布 4 个包，版本号一致）：
 
-| 包 | 文件 | 说明 |
+| 包 | 文件 | 系统要求 |
 |---|---|---|
-| 电脑端 | `PocketDesk-v*.*.*-win64.exe` | Windows 单文件，无需安装 |
-| 手机端 | `PocketDesk-v*.*.*-android.apk` | Android 8.0+，安装时允许「未知来源」即可 |
+| 电脑端（推荐） | `PocketDesk-v*.*.*-win64.exe` | Windows 10 / 11 64 位 |
+| 电脑端 Win7 64 位 | `PocketDesk-v*.*.*-win7-64.exe` | Windows 7 / 8 / 8.1 64 位 |
+| 电脑端 Win7 32 位 | `PocketDesk-v*.*.*-win7-32.exe` | Windows 7 / 8 / 8.1 32 位（也兼容 64 位系统） |
+| 手机端 | `PocketDesk-v*.*.*-android.apk` | Android 5.0+，安装时允许「未知来源」即可 |
+
+> Win7/8 包基于 Qt 5（PySide2）构建；Win10 及以上请优先使用 `win64` 包（Qt 6，性能与渲染更好）。应用内更新会自动根据系统版本挑选对应安装包。
 
 **更新方式**：电脑端启动时自动检查新版本（设置页也可手动「检查更新」），弹窗内直接展示更新日志，确认后自动下载并替换重启；手机 App 连接电脑后自动检查，更新弹窗确认后经电脑代理下载 APK 并提示安装（手机无需访问 GitHub）。
 
@@ -62,11 +66,18 @@
 
 ### 从源码构建
 
-PC 端需要 **Python 3.12 + PySide6 + Pillow + PyInstaller**：
+PC 端主包需要 **Python 3.12 + PySide6 + Pillow + PyInstaller**：
 
 ```bash
 pip install PySide6 Pillow pyinstaller
 py -3.12 pc/build_pc.py     # 产出 dist/PocketDesk.exe，VERSION 自动 +1
+```
+
+Win7/8 兼容包需要 **Python 3.8 + PySide2 + PyInstaller 5.x**（3.8 是最后支持 Win7 的 Python，Qt 5.15 是最后支持 Win7 的 Qt；32 位包用 32 位 Python 构建，代码通过 `pc/qt.py` 兼容层自动切换绑定）：
+
+```bash
+pip install PySide2==5.15.2.1 pyinstaller==5.13.2 Pillow
+py -3.8 pc/build_pc.py      # 同一脚本，产出 Win7 可用的 exe
 ```
 
 Android 端需要 Android SDK / Gradle：
@@ -90,7 +101,8 @@ python pc/server/main.py --reset-pair       # 重置配对码
 ```
 pocketdesk/
 ├── pc/                        电脑端
-│   ├── pc_app.py              GUI（PySide6 卡片式界面）
+│   ├── pc_app.py              GUI（卡片式界面，PySide6/PySide2 双兼容）
+│   ├── qt.py                  Qt 绑定兼容层（PySide6 优先，回退 PySide2 支持 Win7）
 │   ├── build_pc.py            PyInstaller 打包脚本（VERSION 自动递增）
 │   ├── allow_firewall.bat     防火墙放行脚本（exe 内置资源）
 │   ├── app.ico                软件图标
@@ -100,7 +112,7 @@ pocketdesk/
 │       └── screen.py          截屏与分辨率缩放
 ├── mobile/                    手机端
 │   ├── web/index.html         手机页面（PC 服务端托管，WebView 加载）
-│   ├── android/               Android 工程（Java + WebView + 扫码）
+│   ├── android/               Android 工程（Java + WebView + 扫码，minSdk 21）
 │   └── build_apk.py           Gradle 构建脚本
 ├── docs/screenshots/          界面截图
 ├── make_icons.py              图标生成
