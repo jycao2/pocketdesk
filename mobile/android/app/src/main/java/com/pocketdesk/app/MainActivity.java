@@ -1,16 +1,19 @@
 package com.pocketdesk.app;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.DownloadManager;
 import android.content.BroadcastReceiver;
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
+import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -21,6 +24,7 @@ import android.provider.MediaStore;
 import android.provider.Settings;
 import android.text.TextUtils;
 import android.util.Base64;
+import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
 import android.webkit.DownloadListener;
@@ -38,6 +42,7 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
+import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -80,7 +85,17 @@ public class MainActivity extends Activity {
     private SharedPreferences prefs;
     private final Handler main = new Handler(Looper.getMainLooper());
 
-    private LinearLayout homePanel;
+    private LinearLayout navShell;
+    private ScrollView homePanel;
+    private ScrollView mePanel;
+    private ScrollView addPanel;
+    private LinearLayout deviceList;
+    private TextView deviceEmpty;
+    private TextView fabBtn;
+    private Button navHomeBtn;
+    private Button navMeBtn;
+    private TextView myVersion;
+    private TextView versionAction;
     private LinearLayout webPanel;
     private EditText addressEdit;
     private Spinner deviceSpinner;
@@ -95,6 +110,11 @@ public class MainActivity extends Activity {
     private String mode = "lan";
     private ValueCallback<Uri[]> fileChooserCallback;
 
+    private static final String KEY_DEVICES = "devices_json";
+    private static final String GH_RELEASE_API =
+            "https://api.github.com/repos/jycao2/pocketdesk/releases/latest";
+    private boolean ghChecking = false;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -102,7 +122,17 @@ public class MainActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
         prefs = getSharedPreferences(PREF, MODE_PRIVATE);
+        navShell = findViewById(R.id.navShell);
         homePanel = findViewById(R.id.homePanel);
+        mePanel = findViewById(R.id.mePanel);
+        addPanel = findViewById(R.id.addPanel);
+        deviceList = findViewById(R.id.deviceList);
+        deviceEmpty = findViewById(R.id.deviceEmpty);
+        fabBtn = findViewById(R.id.fabBtn);
+        navHomeBtn = findViewById(R.id.navHome);
+        navMeBtn = findViewById(R.id.navMe);
+        myVersion = findViewById(R.id.myVersion);
+        versionAction = findViewById(R.id.versionAction);
         webPanel = findViewById(R.id.webPanel);
         addressEdit = findViewById(R.id.addressEdit);
         deviceSpinner = findViewById(R.id.deviceSpinner);
@@ -143,7 +173,17 @@ public class MainActivity extends Activity {
         findViewById(R.id.discoverBtn).setOnClickListener(v -> discover());
         findViewById(R.id.backBtn).setOnClickListener(v -> showHome());
         findViewById(R.id.refreshBtn).setOnClickListener(v -> webView.reload());
+        // 首页 / 我的 / 添加设备
+        findViewById(R.id.fabBtn).setOnClickListener(v -> showAdd());
+        findViewById(R.id.addBackBtn).setOnClickListener(v -> showHome());
+        navHomeBtn.setOnClickListener(v -> showNav("home"));
+        navMeBtn.setOnClickListener(v -> showNav("me"));
+        findViewById(R.id.versionRow).setOnClickListener(v -> checkGithubUpdate(true));
+        findViewById(R.id.ghRow).setOnClickListener(v -> openReleasePage());
         applyMode(prefs.getString(KEY_MODE, "lan"));
+        showNav("home");
+        // 启动后静默检查一次 GitHub 新版本（失败不打扰）
+        main.postDelayed(() -> checkGithubUpdate(false), 3500);
     }
 
     /** 切换连接模式（局域网 / 公网），两种模式各自记住上次的地址。 */
@@ -366,12 +406,7 @@ public class MainActivity extends Activity {
         /** 当前 APK 版本名（用于更新检查比对）。 */
         @JavascriptInterface
         public String getAppVersion() {
-            try {
-                return getPackageManager()
-                        .getPackageInfo(getPackageName(), 0).versionName;
-            } catch (PackageManager.NameNotFoundException e) {
-                return "0.0.0";
-            }
+            return appVersion();
         }
 
         /** 应用内更新：经电脑代理下载 APK（系统通知栏显示进度），完成后弹安装。 */
@@ -407,10 +442,25 @@ public class MainActivity extends Activity {
             main.post(() -> handleScanResult(text));
         }
 
-        /** 扫码页取消 */
+        /** 扫码页取消：回到添加设备页 */
         @JavascriptInterface
         public void closeScanner() {
-            main.post(() -> showHome());
+            main.post(() -> showAdd());
+        }
+
+        /** 网页连上电脑后回传电脑名：首页设备列表的显示名（addr=当前页 origin）。 */
+        @JavascriptInterface
+        public void saveDevice(String addr, String name) {
+            main.post(() -> {
+                String a = addr == null ? "" : addr.trim();
+                if (!a.startsWith("http")) {
+                    a = currentUrl;  // origin 拿不到时用当前页地址兜底
+                }
+                String u = normalizeUrl(a);
+                if (u == null || u.startsWith("file:")) return;
+                MainActivity.this.saveDevice(u, TextUtils.isEmpty(name) ? null : name.trim(),
+                        u.contains("[") ? "wan" : "lan");
+            });
         }
     }
 
@@ -548,8 +598,15 @@ public class MainActivity extends Activity {
         return scheme + "://" + host + u;
     }
 
-    /** 从代理地址的 asset 参数里取原始 APK 文件名，取不到就用默认名。 */
+    /** 从更新地址里取 APK 文件名：GitHub 直链取路径名，代理地址取 asset= 参数。 */
     private String desiredFileName(String url) {
+        try {
+            String path = Uri.parse(url).getPath();
+            if (path != null && path.endsWith(".apk")) {
+                int slash = path.lastIndexOf('/');
+                return slash >= 0 ? path.substring(slash + 1) : path;
+            }
+        } catch (Exception ignore) { }
         String decoded = url;
         try {
             // decode(String, Charset) 重载是 API 33 才有的，低版本会 NoSuchMethodError
@@ -645,9 +702,9 @@ public class MainActivity extends Activity {
     }
 
     private void openScanner() {
-        homePanel.setVisibility(android.view.View.GONE);
-        webPanel.setVisibility(android.view.View.VISIBLE);
-        findViewById(R.id.topBar).setVisibility(android.view.View.GONE);  // 扫码页不需要顶栏
+        navShell.setVisibility(View.GONE);
+        webPanel.setVisibility(View.VISIBLE);
+        findViewById(R.id.topBar).setVisibility(View.GONE);  // 扫码页不需要顶栏
         webView.loadUrl(SCAN_PAGE);
     }
 
@@ -738,7 +795,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** 按地址类型自动切模式并加载页面。 */
+    /** 按地址类型自动切模式并加载页面；同时保存到首页设备列表。 */
     private void connectTo(String url) {
         // 扫到的地址带 [] 即 IPv6 → 公网模式；否则 → 局域网模式。
         String targetMode = url.contains("[") ? "wan" : "lan";
@@ -751,10 +808,11 @@ public class MainActivity extends Activity {
         prefs.edit().putString("wan".equals(mode) ? KEY_ADDR_WAN : KEY_ADDR_LAN, url)
                 .putString(KEY_ADDR, url).apply();
         addressEdit.setText(url);
+        // 记入首页设备列表（名字等网页 /api/info 返回后由 JsBridge.saveDevice 补全）
+        saveDevice(url, null, mode);
         applyImmersiveMode(false);
-        findViewById(R.id.topBar).setVisibility(android.view.View.VISIBLE);  // 扫码完成恢复顶栏
-        homePanel.setVisibility(android.view.View.GONE);
-        webPanel.setVisibility(android.view.View.VISIBLE);
+        findViewById(R.id.topBar).setVisibility(View.VISIBLE);  // 扫码完成恢复顶栏
+        showWeb();
         webView.loadUrl(url);
     }
 
@@ -849,12 +907,386 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void showHome() {
+    /** 底部导航：home = 首页设备列表，me = 我的。 */
+    private void showNav(String tab) {
         applyImmersiveMode(false);
         webView.stopLoading();
-        webView.loadUrl("about:blank");  // 离开扫码页时释放摄像头
-        webPanel.setVisibility(android.view.View.GONE);
-        homePanel.setVisibility(android.view.View.VISIBLE);
+        webView.loadUrl("about:blank");
+        webPanel.setVisibility(View.GONE);
+        navShell.setVisibility(View.VISIBLE);
+        boolean home = "home".equals(tab);
+        homePanel.setVisibility(home ? View.VISIBLE : View.GONE);
+        mePanel.setVisibility(home ? View.GONE : View.VISIBLE);
+        addPanel.setVisibility(View.GONE);
+        fabBtn.setVisibility(home ? View.VISIBLE : View.GONE);
+        navHomeBtn.setTextColor(home ? 0xFF54D6FF : 0xFF8B9AB8);
+        navHomeBtn.setTypeface(null, home ? Typeface.BOLD : Typeface.NORMAL);
+        navMeBtn.setTextColor(home ? 0xFF8B9AB8 : 0xFF54D6FF);
+        navMeBtn.setTypeface(null, home ? Typeface.NORMAL : Typeface.BOLD);
+        if (home) {
+            renderDevices();
+            myVersion.setText("当前版本 v" + appVersion());
+        }
+    }
+
+    private void showHome() {
+        showNav("home");
+    }
+
+    /** 添加设备页（右下角 ＋ 进入）：扫码 / 手动输入 / 自动发现。 */
+    private void showAdd() {
+        applyImmersiveMode(false);
+        webView.stopLoading();
+        webView.loadUrl("about:blank");
+        webPanel.setVisibility(View.GONE);
+        navShell.setVisibility(View.VISIBLE);
+        homePanel.setVisibility(View.GONE);
+        mePanel.setVisibility(View.GONE);
+        addPanel.setVisibility(View.VISIBLE);
+        fabBtn.setVisibility(View.GONE);
+        navHomeBtn.setTextColor(0xFF8B9AB8);
+        navHomeBtn.setTypeface(null, Typeface.NORMAL);
+        navMeBtn.setTextColor(0xFF8B9AB8);
+        navMeBtn.setTypeface(null, Typeface.NORMAL);
+    }
+
+    /** 显示网页控制面板（连接成功后），隐藏整个原生壳。 */
+    private void showWeb() {
+        navShell.setVisibility(View.GONE);
+        webPanel.setVisibility(View.VISIBLE);
+    }
+
+    private void openReleasePage() {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW,
+                    Uri.parse("https://github.com/jycao2/pocketdesk/releases")));
+        } catch (Exception e) {
+            toast("没有可用的浏览器");
+        }
+    }
+
+    // ---------------- 已保存设备（首页列表） ----------------
+
+    /** 读取设备列表：[{a:地址, n:名称, m:模式, t:最近使用时间}]，按最近使用倒序。 */
+    private org.json.JSONArray loadDevices() {
+        try {
+            return new org.json.JSONArray(prefs.getString(KEY_DEVICES, "[]"));
+        } catch (Exception e) {
+            return new org.json.JSONArray();
+        }
+    }
+
+    private void persistDevices(org.json.JSONArray arr) {
+        prefs.edit().putString(KEY_DEVICES, arr.toString()).apply();
+    }
+
+    /** 保存/更新设备（按地址去重），有新名称或刚使用过的排到最前。 */
+    private void saveDevice(String addr, String name, String modeTag) {
+        if (TextUtils.isEmpty(addr)) return;
+        org.json.JSONArray arr = loadDevices();
+        org.json.JSONArray out = new org.json.JSONArray();
+        org.json.JSONObject hit = null;
+        for (int i = 0; i < arr.length(); i++) {
+            try {
+                org.json.JSONObject d = arr.getJSONObject(i);
+                if (addr.equals(d.optString("a"))) { hit = d; break; }
+            } catch (Exception ignored) { }
+        }
+        if (hit == null) {
+            hit = new org.json.JSONObject();
+            try {
+                hit.put("a", addr);
+                hit.put("m", modeTag == null ? (addr.contains("[") ? "wan" : "lan") : modeTag);
+            } catch (Exception ignored) { }
+        } else {
+            try {
+                if (modeTag != null) hit.put("m", modeTag);
+            } catch (Exception ignored) { }
+        }
+        try {
+            if (!TextUtils.isEmpty(name)) hit.put("n", name);
+            hit.put("t", System.currentTimeMillis());
+        } catch (Exception ignored) { }
+        out.put(hit);
+        for (int i = 0; i < arr.length() && out.length() < 20; i++) {
+            try {
+                org.json.JSONObject d = arr.getJSONObject(i);
+                if (!addr.equals(d.optString("a"))) out.put(d);
+            } catch (Exception ignored) { }
+        }
+        persistDevices(out);
+        renderDevices();
+    }
+
+    private void removeDevice(String addr) {
+        org.json.JSONArray arr = loadDevices();
+        org.json.JSONArray out = new org.json.JSONArray();
+        for (int i = 0; i < arr.length(); i++) {
+            try {
+                org.json.JSONObject d = arr.getJSONObject(i);
+                if (!addr.equals(d.optString("a"))) out.put(d);
+            } catch (Exception ignored) { }
+        }
+        persistDevices(out);
+        renderDevices();
+    }
+
+    /** 渲染首页设备卡片；长按删除。 */
+    private void renderDevices() {
+        if (deviceList == null) return;
+        deviceList.removeAllViews();
+        org.json.JSONArray arr = loadDevices();
+        deviceEmpty.setVisibility(arr.length() == 0 ? View.VISIBLE : View.GONE);
+        for (int i = 0; i < arr.length(); i++) {
+            try {
+                final org.json.JSONObject d = arr.getJSONObject(i);
+                final String addr = d.optString("a");
+                String name = d.optString("n", "");
+                boolean wan = "wan".equals(d.optString("m"));
+                if (TextUtils.isEmpty(name)) {
+                    // 没拿到电脑名时用地址主机部分兜底
+                    String host = Uri.parse(addr).getHost();
+                    name = host != null ? host : addr;
+                }
+                final String displayName = name;
+
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setBackgroundResource(R.drawable.bg_card);
+                row.setPadding(dp(18), dp(16), dp(14), dp(16));
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT);
+                lp.topMargin = i == 0 ? 0 : dp(10);
+                row.setLayoutParams(lp);
+
+                LinearLayout info = new LinearLayout(this);
+                info.setOrientation(LinearLayout.VERTICAL);
+                LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(
+                        0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                info.setLayoutParams(ilp);
+                row.addView(info);
+
+                TextView title = new TextView(this);
+                title.setText(name);
+                title.setTextColor(0xFFEAF1FF);
+                title.setTextSize(15);
+                title.setTypeface(null, Typeface.BOLD);
+                title.setSingleLine(true);
+                info.addView(title);
+
+                TextView sub = new TextView(this);
+                sub.setText((wan ? "公网 · " : "局域网 · ") + addr);
+                sub.setTextColor(0xFF8B9AB8);
+                sub.setTextSize(11);
+                sub.setPadding(0, dp(4), 0, 0);
+                sub.setSingleLine(true);
+                info.addView(sub);
+
+                TextView go = new TextView(this);
+                go.setText("连接 ›");
+                go.setTextColor(0xFF54D6FF);
+                go.setTextSize(13);
+                go.setTypeface(null, Typeface.BOLD);
+                row.addView(go);
+
+                row.setOnClickListener(v -> {
+                    toast("正在连接 " + displayName + " …");
+                    probeAndConnect(java.util.Collections.singletonList(addr), true);
+                });
+                row.setOnLongClickListener(v -> {
+                    new AlertDialog.Builder(MainActivity.this)
+                            .setTitle("删除设备")
+                            .setMessage("不再保存「" + displayName + "」？\n" + addr)
+                            .setPositiveButton("删除", (dlg, w) -> removeDevice(addr))
+                            .setNegativeButton("取消", null)
+                            .show();
+                    return true;
+                });
+                deviceList.addView(row);
+            } catch (Exception ignored) { }
+        }
+    }
+
+    private int dp(int v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
+    }
+
+    private String appVersion() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (PackageManager.NameNotFoundException e) {
+            return "0.0.0";
+        }
+    }
+
+    // ---------------- 我的：GitHub 版本检查与更新 ----------------
+
+    private int verCmp(String a, String b) {
+        String[] pa = String.valueOf(a).split("\\.");
+        String[] pb = String.valueOf(b).split("\\.");
+        for (int i = 0; i < 3; i++) {
+            int x = i < pa.length ? parseIntSafe(pa[i]) : 0;
+            int y = i < pb.length ? parseIntSafe(pb[i]) : 0;
+            if (x != y) return x - y;
+        }
+        return 0;
+    }
+
+    private int parseIntSafe(String s) {
+        try {
+            return Integer.parseInt(s.trim());
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    /** 查 GitHub 最新 Release；manual=true 时各种结果都给提示。 */
+    private void checkGithubUpdate(final boolean manual) {
+        if (ghChecking) {
+            if (manual) toast("正在检查更新，请稍候…");
+            return;
+        }
+        ghChecking = true;
+        final String cur = appVersion();
+        if (manual) {
+            versionAction.setText("检查中…");
+            toast("正在检查更新…");
+        }
+        new Thread(() -> {
+            String ver = null, notes = null, apkUrl = null, err = null;
+            try {
+                java.net.HttpURLConnection c =
+                        (java.net.HttpURLConnection) new java.net.URL(GH_RELEASE_API).openConnection();
+                c.setConnectTimeout(8000);
+                c.setReadTimeout(8000);
+                c.setRequestProperty("Accept", "application/vnd.github+json");
+                c.setRequestProperty("User-Agent", "PocketDesk-Android");
+                int code = c.getResponseCode();
+                if (code == 200) {
+                    java.io.BufferedReader r = new java.io.BufferedReader(
+                            new java.io.InputStreamReader(c.getInputStream(), StandardCharsets.UTF_8));
+                    StringBuilder sb = new StringBuilder();
+                    String line;
+                    while ((line = r.readLine()) != null) sb.append(line);
+                    r.close();
+                    org.json.JSONObject o = new org.json.JSONObject(sb.toString());
+                    ver = o.optString("tag_name", "").replaceFirst("^[vV]", "");
+                    notes = o.optString("body", "");
+                    org.json.JSONArray assets = o.optJSONArray("assets");
+                    if (assets != null) {
+                        for (int i = 0; i < assets.length(); i++) {
+                            org.json.JSONObject a = assets.getJSONObject(i);
+                            if (String.valueOf(a.optString("name")).endsWith("-android.apk")) {
+                                apkUrl = a.optString("browser_download_url");
+                                break;
+                            }
+                        }
+                    }
+                } else {
+                    err = "GitHub 返回 " + code;
+                }
+                c.disconnect();
+            } catch (Exception e) {
+                err = e.getMessage();
+            }
+            final String fVer = ver, fNotes = notes, fApk = apkUrl, fErr = err;
+            main.post(() -> {
+                ghChecking = false;
+                versionAction.setText("检查更新");
+                if (fVer == null) {
+                    if (manual) toast("检查更新失败：" + (fErr == null ? "网络不可用" : fErr));
+                    return;
+                }
+                if (verCmp(cur, fVer) >= 0) {
+                    if (manual) toast("已是最新版本 v" + cur);
+                    return;
+                }
+                if (fApk == null) {
+                    if (manual) toast("新版本 v" + fVer + " 暂无 APK 包，请到 GitHub 发布页下载");
+                    return;
+                }
+                showUpdateDialog(fVer, fApk, fNotes);
+            });
+        }, "pd-gh-update").start();
+    }
+
+    /** 发现新版本的深色弹窗：更新说明可滚动，点「立即更新」走系统下载器。 */
+    private void showUpdateDialog(String ver, String apkUrl, String notes) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackgroundResource(R.drawable.bg_card);
+        int p = dp(20);
+        box.setPadding(p, dp(22), p, dp(16));
+
+        TextView title = new TextView(this);
+        title.setText("发现新版本 v" + ver);
+        title.setTextColor(0xFFEAF1FF);
+        title.setTextSize(17);
+        title.setTypeface(null, Typeface.BOLD);
+        box.addView(title);
+
+        TextView sub = new TextView(this);
+        sub.setText("当前 v" + appVersion() + " → 新版本 v" + ver);
+        sub.setTextColor(0xFF8B9AB8);
+        sub.setTextSize(13);
+        sub.setPadding(0, dp(8), 0, 0);
+        box.addView(sub);
+
+        ScrollView sv = new ScrollView(this);
+        LinearLayout.LayoutParams svlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(240));
+        svlp.topMargin = dp(14);
+        sv.setLayoutParams(svlp);
+        TextView body = new TextView(this);
+        body.setText(TextUtils.isEmpty(notes) ? "本次更新暂无说明。" : notes);
+        body.setTextColor(0xFFC6D3EE);
+        body.setTextSize(13);
+        body.setLineSpacing(dp(3), 1f);
+        sv.addView(body);
+        box.addView(sv);
+
+        LinearLayout btns = new LinearLayout(this);
+        btns.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        blp.topMargin = dp(18);
+        btns.setLayoutParams(blp);
+
+        Button later = new Button(this);
+        later.setText("稍后再说");
+        later.setBackgroundResource(R.drawable.btn_secondary);
+        later.setTextColor(0xFFFFFFFF);
+        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(
+                0, dp(46), 1f);
+        later.setLayoutParams(llp);
+        btns.addView(later);
+
+        Button go = new Button(this);
+        go.setText("立即更新");
+        go.setBackgroundResource(R.drawable.btn_primary);
+        go.setTextColor(0xFF07101E);
+        go.setTypeface(null, Typeface.BOLD);
+        LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(
+                0, dp(46), 1f);
+        glp.leftMargin = dp(12);
+        go.setLayoutParams(glp);
+        btns.addView(go);
+
+        box.addView(btns);
+
+        final AlertDialog dlg = new AlertDialog.Builder(this)
+                .setView(box)
+                .create();
+        dlg.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
+        later.setOnClickListener(v -> dlg.dismiss());
+        go.setOnClickListener(v -> {
+            dlg.dismiss();
+            startUpdateDownload(apkUrl);
+        });
+        dlg.show();
     }
 
     private void discover() {
@@ -940,13 +1372,16 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        if (webPanel.getVisibility() == android.view.View.VISIBLE) {
+        if (webPanel.getVisibility() == View.VISIBLE) {
             webView.evaluateJavascript(
                     "(function(){try{return window.pocketDeskBack&&window.pocketDeskBack()?1:0}"
                             + "catch(e){return 0}})()",
                     value -> {
                         if (!"1".equals(value)) main.post(this::showHome);
                     });
+        } else if (addPanel.getVisibility() == View.VISIBLE
+                || mePanel.getVisibility() == View.VISIBLE) {
+            showHome();
         } else {
             super.onBackPressed();
         }

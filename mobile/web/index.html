@@ -509,6 +509,12 @@ svg.hide{display:none}
   function info(){
     fetch('/api/info').then(function(r){return r.json()}).then(function(d){
       $('#pcName').textContent = (d.pc||'电脑') + (d.dryRun?' · 测试模式':' · 已就绪');
+      /* 把电脑名回传给原生壳：首页设备列表的显示名 */
+      try{
+        if(window.PocketDeskNative && PocketDeskNative.saveDevice){
+          PocketDeskNative.saveDevice(location.origin, d.pc||'');
+        }
+      }catch(e){}
       if(d.saveDir) $('#saveDirHint').textContent='保存位置：'+d.saveDir;
       updatePause(d.inputEnabled);
       var apps=d.customApps||[];
