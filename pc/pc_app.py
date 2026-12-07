@@ -2260,7 +2260,22 @@ class MainWindow(QMainWindow):
 
     def _qr_pixmap(self, url: str) -> QPixmap:
         import io
-        import qrcode
+        try:
+            import qrcode
+        except ImportError:
+            # 兜底：打包环境漏装 qrcode 时不要崩，显示占位提示
+            pm = QPixmap(180, 180)
+            pm.fill(QColor("#101828"))
+            p = QPainter(pm)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            p.setPen(QPen(QColor("#8b9ab8")))
+            f = QFont()
+            f.setPixelSize(12)
+            p.setFont(f)
+            p.drawText(QRectF(0, 0, 180, 180), Qt.AlignCenter,
+                       "二维码组件缺失\n请直接复制地址连接")
+            p.end()
+            return pm
         qr = qrcode.QRCode(box_size=5, border=2)
         qr.add_data(self._qr_payload(url))
         qr.make()

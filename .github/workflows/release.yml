@@ -42,7 +42,7 @@ jobs:
           python-version: '3.12'
 
       - name: Install dependencies
-        run: pip install PySide6 pyinstaller pillow
+        run: pip install PySide6 qrcode pillow pyinstaller
 
       - name: Build exe
         env:
@@ -86,7 +86,7 @@ jobs:
           python-version: '3.8'
 
       - name: Install dependencies
-        run: pip install PySide2==5.15.2.1 pyinstaller==5.13.2 pillow
+        run: pip install PySide2==5.15.2.1 qrcode pillow pyinstaller==5.13.2
 
       - name: Build exe
         env:
@@ -130,7 +130,7 @@ jobs:
           architecture: x86
 
       - name: Install dependencies
-        run: pip install PySide2==5.15.2.1 pyinstaller==5.13.2 pillow
+        run: pip install PySide2==5.15.2.1 qrcode pillow pyinstaller==5.13.2
 
       - name: Build exe
         env:

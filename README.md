@@ -66,17 +66,17 @@
 
 ### 从源码构建
 
-PC 端主包需要 **Python 3.12 + PySide6 + Pillow + PyInstaller**：
+PC 端主包需要 **Python 3.12 + PySide6 + qrcode + Pillow + PyInstaller**：
 
 ```bash
-pip install PySide6 Pillow pyinstaller
+pip install PySide6 qrcode pillow pyinstaller
 py -3.12 pc/build_pc.py     # 产出 dist/PocketDesk.exe，VERSION 自动 +1
 ```
 
 Win7/8 兼容包需要 **Python 3.8 + PySide2 + PyInstaller 5.x**（3.8 是最后支持 Win7 的 Python，Qt 5.15 是最后支持 Win7 的 Qt；32 位包用 32 位 Python 构建，代码通过 `pc/qt.py` 兼容层自动切换绑定）：
 
 ```bash
-pip install PySide2==5.15.2.1 pyinstaller==5.13.2 Pillow
+pip install PySide2==5.15.2.1 qrcode pillow pyinstaller==5.13.2
 py -3.8 pc/build_pc.py      # 同一脚本，产出 Win7 可用的 exe
 ```
 
