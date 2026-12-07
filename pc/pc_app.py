@@ -1052,7 +1052,12 @@ class UpdateDialog(RoundDialog):
             self.progress.setVisible(False)
             self.install_btn.setEnabled(True)
             self.install_btn.setText("重试下载")
-            self.status.setText(f"下载失败：{info[:80]}（可到 GitHub 发布页手动下载）")
+            msg = str(info)[:80]
+            if "404" in msg:
+                msg += "（新版本可能还在上传，稍等 1-2 分钟再点重试）"
+            else:
+                msg += "（可到 GitHub 发布页手动下载）"
+            self.status.setText(f"下载失败：{msg}")
             return
         self.status.setText("下载完成，正在重启升级…")
         self.install_btn.setText("重启升级中…")

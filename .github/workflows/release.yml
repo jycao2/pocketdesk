@@ -264,14 +264,34 @@ jobs:
           fi
           echo "===== release notes ====="; cat release-notes.md
 
-      - name: Create release with changelog
+      - name: Create draft release and upload assets
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           v=$(tr -d '[:space:]' < VERSION)
+          tag="${GITHUB_REF_NAME}"
           ls -la release-assets/
-          gh release create "${GITHUB_REF_NAME}" release-assets/* \
-            --title "PocketDesk v$v" \
-            --notes-file release-notes.md \
-            --latest \
-          || gh release upload "${GITHUB_REF_NAME}" release-assets/* --clobber
+          # 先建草稿：草稿不会出现在 /releases/latest 与 releases.atom，客户端看不到半成品
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "release $tag 已存在，直接补传资产"
+          else
+            gh release create "$tag" --draft \
+              --title "PocketDesk v$v" \
+              --notes-file release-notes.md
+          fi
+          gh release upload "$tag" release-assets/* --clobber
+
+      - name: Verify assets and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          n=$(gh release view "$tag" --json assets --jq '.assets|length')
+          echo "assets on release: $n"
+          if [ "$n" -lt 5 ]; then
+            echo "::error::资产不完整（$n/5），保持草稿状态不发布，避免客户端下载 404"
+            exit 1
+          fi
+          # 5 个包全部就位后才转为正式版本，此时才进入 latest / atom / Releases 页
+          gh release edit "$tag" --draft=false --latest
+          echo "published $tag"
