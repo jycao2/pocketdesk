@@ -53,6 +53,10 @@ def main() -> None:
     subprocess.run(cmd, cwd=ROOT, check=True)
     exe = DIST / "PocketDesk.exe"
     print(f"\n完成: {exe}  ({exe.stat().st_size / 1024 / 1024:.1f} MB)")
+    # 可选签名：未配置 PD_SIGN_THUMBPRINT / PD_SIGN_CMD 时自动跳过
+    sys.path.insert(0, str(ROOT))
+    import sign_pc
+    sign_pc.sign(str(exe))
 
 
 if __name__ == "__main__":

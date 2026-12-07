@@ -50,6 +50,15 @@ jobs:
           PYTHONIOENCODING: 'utf-8'
         run: python pc/build_pc.py
 
+      # 可选签名：仓库 Secrets 配置 PD_SIGN_THUMBPRINT 后生效（见 .workbuddy/skills/release/SKILL.md）
+      - name: Sign exe
+        env:
+          PD_SIGN_THUMBPRINT: ${{ secrets.PD_SIGN_THUMBPRINT }}
+          PD_SIGN_TIMESTAMP_URL: ${{ secrets.PD_SIGN_TIMESTAMP_URL }}
+          PD_SIGN_DESC: PocketDesk
+          PD_SIGN_URL: https://github.com/jycao2/pocketdesk
+        run: python pc/sign_pc.py dist/PocketDesk.exe
+
       - name: Rename artifact
         shell: pwsh
         run: |
@@ -85,6 +94,15 @@ jobs:
           PYTHONIOENCODING: 'utf-8'
         run: python pc/build_pc.py
 
+      # 可选签名：仓库 Secrets 配置 PD_SIGN_THUMBPRINT 后生效
+      - name: Sign exe
+        env:
+          PD_SIGN_THUMBPRINT: ${{ secrets.PD_SIGN_THUMBPRINT }}
+          PD_SIGN_TIMESTAMP_URL: ${{ secrets.PD_SIGN_TIMESTAMP_URL }}
+          PD_SIGN_DESC: PocketDesk
+          PD_SIGN_URL: https://github.com/jycao2/pocketdesk
+        run: python pc/sign_pc.py dist/PocketDesk.exe
+
       - name: Rename artifact
         shell: pwsh
         run: |
@@ -119,6 +137,15 @@ jobs:
           PD_SKIP_BUMP: '1'
           PYTHONIOENCODING: 'utf-8'
         run: python pc/build_pc.py
+
+      # 可选签名：仓库 Secrets 配置 PD_SIGN_THUMBPRINT 后生效
+      - name: Sign exe
+        env:
+          PD_SIGN_THUMBPRINT: ${{ secrets.PD_SIGN_THUMBPRINT }}
+          PD_SIGN_TIMESTAMP_URL: ${{ secrets.PD_SIGN_TIMESTAMP_URL }}
+          PD_SIGN_DESC: PocketDesk
+          PD_SIGN_URL: https://github.com/jycao2/pocketdesk
+        run: python pc/sign_pc.py dist/PocketDesk.exe
 
       - name: Rename artifact
         shell: pwsh
