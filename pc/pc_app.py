@@ -1625,6 +1625,9 @@ class MainWindow(QMainWindow):
         self.last_logs = 0
         self._last_clients = 0
         self.nav_buttons: dict[str, QPushButton] = {}
+        # 「检查更新」按钮（手动检查时按钮文字承载进度与结果）
+        self._upd_btns: list[QPushButton] = []
+        self._upd_checking = False
 
         central = QWidget()
         central.setObjectName("central")
@@ -1657,31 +1660,58 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(4000, lambda: self.check_update(manual=False))
 
     # ---------- 应用内更新 ----------
+    def _upd_feedback(self, state: str = "idle", ver: str = "") -> None:
+        """手动检查更新的回显：直接改按钮文字，保证点了一定有反应且不影响布局。"""
+        texts = {
+            "busy": ("检查中…", False),
+            "latest": ("已是最新", True),
+            "fail": ("检查失败", True),
+            "new": ("有新版本", True),
+            "idle": ("检查更新", True),
+        }
+        text, enabled = texts.get(state, texts["idle"])
+        for btn in getattr(self, "_upd_btns", ()):
+            btn.setText(text)
+            btn.setEnabled(enabled)
+            if ver:
+                btn.setToolTip(f"当前已是最新版本 v{ver}")
+        if state in ("latest", "fail"):
+            # 4 秒后复位；期间若又发起检查则不复位，避免按钮在检查中被重新点亮
+            QTimer.singleShot(4000, lambda: None if self._upd_checking
+                              else self._upd_feedback("idle"))
+
     def check_update(self, manual: bool) -> None:
         """查询 GitHub 最新 Release；manual=True 时无论结果都给出提示。"""
         if manual and getattr(self, "_upd_checking", False):
+            Toast(self, "正在检查更新，请稍候…", "#4dd4ff").popup(1600)
             return
         self._upd_checking = True
+        if manual:
+            self._upd_feedback("busy")
 
         def on_done(rel) -> None:
             self._upd_checking = False
             if rel is None:
                 if manual:
-                    Toast(self, "检查更新失败：网络不可用或暂无发布版本", "#fbbf24")
+                    self._upd_feedback("fail")
+                    Toast(self, "检查更新失败：网络不可用或暂无发布版本", "#fbbf24").popup()
                 return
             cur = ver_tuple(srv.APP_VERSION)
             new = ver_tuple(rel["ver"])
             if new <= cur:
                 if manual:
-                    Toast(self, f"已是最新版本 v{srv.APP_VERSION}", "#4ade80")
+                    self._upd_feedback("latest", srv.APP_VERSION)
+                    Toast(self, f"已是最新版本 v{srv.APP_VERSION}", "#4ade80").popup(2600)
                 return
+            if manual:
+                self._upd_feedback("new")
             UpdateDialog(self, srv.APP_VERSION, rel, portable=not IS_INSTALLED).exec()
+            if manual:
+                self._upd_feedback()
 
         self._upd_worker = UpdateCheckWorker()
         self._upd_worker.result.connect(on_done)
         self._upd_worker.start()
-        if manual:
-            Toast(self, "正在检查更新…", "#4dd4ff")
 
     # ---------- 连接模式 ----------
     def set_mode(self, mode: str) -> None:
@@ -1741,6 +1771,10 @@ class MainWindow(QMainWindow):
         if name:
             l.setObjectName(name)
         return l
+
+    def _upd_btn(self, btn: QPushButton) -> None:
+        """登记「检查更新」按钮，由 _upd_feedback 统一回显状态。"""
+        self._upd_btns.append(btn)
 
     @staticmethod
     def repolish(widget: QWidget) -> None:
@@ -2242,6 +2276,7 @@ class MainWindow(QMainWindow):
         up.setObjectName("ghost")
         up.setCursor(Qt.PointingHandCursor)
         up.clicked.connect(lambda: self.check_update(manual=True))
+        self._upd_btn(up)
         h.addWidget(up)
         cv.addWidget(card)
 
@@ -2340,6 +2375,7 @@ class MainWindow(QMainWindow):
         up2.setObjectName("ghost")
         up2.setCursor(Qt.PointingHandCursor)
         up2.clicked.connect(lambda: self.check_update(manual=True))
+        self._upd_btn(up2)
         arow.addWidget(up2, 0, Qt.AlignVCenter)
         av.addLayout(arow)
         cv.addWidget(about)

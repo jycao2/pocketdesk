@@ -1,5 +1,5 @@
 ; PocketDesk 安装包（Inno Setup 6）
-; 编译：ISCC.exe /DMyAppVersion=1.0.40 pc\installer.iss
+; 编译：ISCC.exe /DMyAppVersion=<版本号> pc\installer.iss
 ; 产物：dist\PocketDesk-v<版本>-setup.exe
 ; 说明：
 ;   1. 安装到用户目录（无需管理员），会带 installed.flag 以启用应用内热更新；
