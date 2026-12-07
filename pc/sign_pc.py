@@ -25,6 +25,13 @@ import subprocess
 import sys
 from pathlib import Path
 
+# runner 默认 cp1252 等编码打不出中文，统一强制 UTF-8（失败时替换而不是崩）
+try:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
+
 DEFAULT_TIMESTAMP_URL = "http://timestamp.digicert.com"
 DEFAULT_DESC = "PocketDesk"
 DEFAULT_URL = "https://github.com/jycao2/pocketdesk"

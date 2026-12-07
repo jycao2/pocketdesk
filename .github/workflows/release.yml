@@ -57,6 +57,7 @@ jobs:
           PD_SIGN_TIMESTAMP_URL: ${{ secrets.PD_SIGN_TIMESTAMP_URL }}
           PD_SIGN_DESC: PocketDesk
           PD_SIGN_URL: https://github.com/jycao2/pocketdesk
+          PYTHONIOENCODING: utf-8
         run: python pc/sign_pc.py dist/PocketDesk.exe
 
       - name: Rename artifact
@@ -101,6 +102,7 @@ jobs:
           PD_SIGN_TIMESTAMP_URL: ${{ secrets.PD_SIGN_TIMESTAMP_URL }}
           PD_SIGN_DESC: PocketDesk
           PD_SIGN_URL: https://github.com/jycao2/pocketdesk
+          PYTHONIOENCODING: utf-8
         run: python pc/sign_pc.py dist/PocketDesk.exe
 
       - name: Rename artifact
@@ -145,6 +147,7 @@ jobs:
           PD_SIGN_TIMESTAMP_URL: ${{ secrets.PD_SIGN_TIMESTAMP_URL }}
           PD_SIGN_DESC: PocketDesk
           PD_SIGN_URL: https://github.com/jycao2/pocketdesk
+          PYTHONIOENCODING: utf-8
         run: python pc/sign_pc.py dist/PocketDesk.exe
 
       - name: Rename artifact
