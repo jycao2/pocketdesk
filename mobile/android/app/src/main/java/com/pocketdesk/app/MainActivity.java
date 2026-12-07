@@ -113,6 +113,9 @@ public class MainActivity extends Activity {
     private static final String KEY_DEVICES = "devices_json";
     private static final String GH_RELEASE_API =
             "https://api.github.com/repos/jycao2/pocketdesk/releases/latest";
+    /** atom 兜底源：不走 API 配额，API 匿名额度 60 次/小时/IP 很容易被共享出口耗尽。 */
+    private static final String GH_RELEASE_ATOM =
+            "https://github.com/jycao2/pocketdesk/releases.atom";
     private boolean ghChecking = false;
 
     @Override
@@ -1185,18 +1188,36 @@ public class MainActivity extends Activity {
                         }
                     }
                 } else {
-                    err = "GitHub 返回 " + code;
+                    err = code == 403 ? "GitHub 接口限流" : "GitHub 返回 " + code;
                 }
                 c.disconnect();
             } catch (Exception e) {
                 err = e.getMessage();
+            }
+            if (ver == null) {
+                // API 失败（限流/断网抖动）时走 releases.atom 兜底
+                String[] alt = fetchAtomRelease();
+                if (alt != null) {
+                    ver = alt[0];
+                    notes = alt[1];
+                    apkUrl = alt[2];
+                    err = null;
+                }
             }
             final String fVer = ver, fNotes = notes, fApk = apkUrl, fErr = err;
             main.post(() -> {
                 ghChecking = false;
                 versionAction.setText("检查更新");
                 if (fVer == null) {
-                    if (manual) toast("检查更新失败：" + (fErr == null ? "网络不可用" : fErr));
+                    if (manual) {
+                        String hint = "网络不可用";
+                        if (fErr != null && fErr.contains("限流")) {
+                            hint = "GitHub 接口限流，可到发布页直接查看";
+                        } else if (fErr != null && !fErr.isEmpty()) {
+                            hint = fErr;
+                        }
+                        toast("检查更新失败：" + hint);
+                    }
                     return;
                 }
                 if (verCmp(cur, fVer) >= 0) {
@@ -1210,6 +1231,69 @@ public class MainActivity extends Activity {
                 showUpdateDialog(fVer, fApk, fNotes);
             });
         }, "pd-gh-update").start();
+    }
+
+    /** 解析 releases.atom 第一条 entry：返回 [版本, 说明, APK 直链]，失败返回 null。 */
+    private String[] fetchAtomRelease() {
+        try {
+            java.net.HttpURLConnection c =
+                    (java.net.HttpURLConnection) new java.net.URL(GH_RELEASE_ATOM).openConnection();
+            c.setConnectTimeout(8000);
+            c.setReadTimeout(8000);
+            c.setRequestProperty("User-Agent", "PocketDesk-Android");
+            String ver = null;
+            String notes = "";
+            if (c.getResponseCode() == 200) {
+                java.io.BufferedReader r = new java.io.BufferedReader(
+                        new java.io.InputStreamReader(c.getInputStream(), StandardCharsets.UTF_8));
+                StringBuilder sb = new StringBuilder();
+                String line;
+                while ((line = r.readLine()) != null) sb.append(line);
+                r.close();
+                String xml = sb.toString();
+                java.util.regex.Matcher m = java.util.regex.Pattern
+                        .compile("releases/tag/(v[0-9]+(?:\\.[0-9]+)+)").matcher(xml);
+                if (m.find()) {
+                    ver = m.group(1).replaceFirst("^[vV]", "");
+                    java.util.regex.Matcher cm = java.util.regex.Pattern
+                            .compile("<content[^>]*>([\\s\\S]*?)</content>").matcher(xml);
+                    if (cm.find()) {
+                        notes = cm.group(1)
+                                .replace("&lt;", "<").replace("&gt;", ">")
+                                .replace("&quot;", "\"").replace("&#39;", "'")
+                                .replace("&amp;", "&")
+                                .replaceAll("<[^>]+>", "\n")
+                                .replaceAll("\\n{2,}", "\n").trim();
+                    }
+                }
+            }
+            c.disconnect();
+            if (ver == null) {
+                return null;
+            }
+            // APK 直链按 CI 命名规则拼接，HEAD 确认存在再用
+            String guess = "https://github.com/jycao2/pocketdesk/releases/download/v"
+                    + ver + "/PocketDesk-v" + ver + "-android.apk";
+            return new String[]{ver, notes, urlExists(guess) ? guess : null};
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static boolean urlExists(String u) {
+        try {
+            java.net.HttpURLConnection c =
+                    (java.net.HttpURLConnection) new java.net.URL(u).openConnection();
+            c.setConnectTimeout(6000);
+            c.setReadTimeout(6000);
+            c.setRequestMethod("HEAD");
+            c.setRequestProperty("User-Agent", "PocketDesk-Android");
+            int code = c.getResponseCode();
+            c.disconnect();
+            return code == 200;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     /** 发现新版本的深色弹窗：更新说明可滚动，点「立即更新」走系统下载器。 */
