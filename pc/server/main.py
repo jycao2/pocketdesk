@@ -6,6 +6,7 @@ import argparse
 import base64
 import hashlib
 import html
+import html.parser
 import json
 import os
 import re
@@ -65,6 +66,58 @@ def _gh_request(url: str, timeout: int = 12) -> urllib.request.Request:
     })
 
 
+class _HtmlToText(html.parser.HTMLParser):
+    """Release 正文 HTML（atom 兜底路径提供的是 HTML）转纯文本，保留段落与列表结构。"""
+
+    _HEAD = {"h1", "h2", "h3", "h4", "h5", "h6"}
+    _BLOCK = {"p", "div", "br", "li", "ul", "ol", "pre", "blockquote", "tr", "table", "hr",
+              "h1", "h2", "h3", "h4", "h5", "h6"}
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+        self._skip = 0
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("script", "style"):
+            self._skip += 1
+        if tag in self._HEAD:
+            self.parts.append("\n【")
+        elif tag in self._BLOCK:
+            self.parts.append("\n")
+        if tag == "li":
+            self.parts.append("• ")
+
+    def handle_endtag(self, tag):
+        if tag in ("script", "style") and self._skip:
+            self._skip -= 1
+        if tag in self._HEAD:
+            self.parts.append("】\n")
+        elif tag in self._BLOCK:
+            self.parts.append("\n")
+
+    def handle_data(self, data):
+        if not self._skip:
+            self.parts.append(data)
+
+
+def _html_to_plain(raw: str) -> str:
+    p = _HtmlToText()
+    try:
+        p.feed(raw or "")
+        p.close()
+    except Exception:  # noqa: BLE001 — 极端畸形 HTML 时退回正则粗暴剥标签
+        return re.sub(r"\n{2,}", "\n", html.unescape(re.sub(r"<[^>]+>", "\n", raw or ""))).strip()
+    text = "".join(p.parts).replace("\u00a0", " ")
+    text = re.sub(r"[ \t]+", " ", text)
+    text = re.sub(r" *\n *", "\n", text)
+    text = re.sub(r"\n+• ", "\n• ", text)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    lines = [ln for ln in text.split("\n")
+             if not re.match(r"^\s*(?:完整对比|Full Changelog|[-*_]{3,})", ln)]
+    return "\n".join(lines).strip()
+
+
 def _md_to_plain(md: str) -> str:
     """把 Release 正文（Markdown）转成适合弹窗直接显示的纯文本。
 
@@ -109,10 +162,9 @@ def _release_from_atom() -> dict:
     tag = link.rstrip("/").rsplit("/", 1)[-1] if link else ""
     ver = tag.lstrip("v")
     title = entry.findtext("a:title", default="", namespaces=ns).strip()
-    # content 为 HTML，剥标签转纯文本
+    # content 为 HTML，转纯文本（保留标题/列表层级）
     raw = entry.findtext("a:content", default="", namespaces=ns) or ""
-    notes = _md_to_plain(html.unescape(re.sub(r"<[^>]+>", "\n", raw))) or title or "暂无更新说明。"
-    notes = re.sub(r"\n{2,}", "\n", notes)
+    notes = _html_to_plain(raw) or title or "暂无更新说明。"
     base = f"https://github.com/{GH_REPO}/releases/download/{tag}"
     return {
         "tag": tag,
