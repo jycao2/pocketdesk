@@ -52,6 +52,8 @@
 
 每次发布的更新内容维护在 [CHANGELOG.md](CHANGELOG.md)，发布时自动生成 Release 说明，应用内弹窗展示的就是这份内容。
 
+**升级失败怎么报障**：安装版自更新会在 `%LOCALAPPDATA%\PocketDesk\update\update.log` 逐条记录「开始 → 改名备份 → 拷入新版 → 拉起新进程」，任何一步失败都会回滚旧版并在弹窗里给出原因（被占用 / 无权限 / 包损坏）。遇到升级问题把这个日志发出来即可定位。
+
 ## 工作原理
 
 - 电脑端：`pc/server/` 用 Python 标准库实现 HTTP/WebSocket 服务（端口 `8788`，可在设置中修改），`input_ctl.py` 通过 Windows API 注入鼠标键盘，`screen.py` 用 Pillow 抓屏经 JPEG 压缩下发；UDP `8790` 广播用于局域网发现

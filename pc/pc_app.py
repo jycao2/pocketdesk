@@ -6,9 +6,11 @@ import html
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.request
@@ -852,96 +854,164 @@ class UpdateDownloadWorker(QThread):
                     f.write(chunk)
                     got += len(chunk)
                     self.progress.emit(got, total)
+            if total > 0 and got != total:
+                self.done.emit(False, f"下载不完整（{got}/{total} 字节），请重试")
+                return
             self.done.emit(True, str(self._dest))
         except Exception as exc:  # noqa: BLE001
             self.done.emit(False, str(exc))
 
 
-def _update_bat_text(cur: Path, new_exe: str, pid: int, img: str) -> str:
-    """自更新 bat 文本（独立成函数便于离线测试）。
-
-    流程：清掉 PyInstaller 注入的 _PYI_* 环境变量 → 按 PID/映像名强杀 →
-    循环等文件解锁后替换 → 启动并校验存活 → 失败自动回滚旧版本 → 清理。
-    全程写 %TEMP%\\pocketdesk_update.log，便于排障。
-    """
-    return (
-        "@echo off\r\n"
-        'set SYS=%SystemRoot%\\System32\r\n'
-        'set LOG="%TEMP%\\pocketdesk_update.log"\r\n'
-        "echo [%date% %time%] === update start === >> %LOG%\r\n"
-        'set "_PYI_APPLICATION_HOME_DIR="\r\n'
-        'set "_PYI_PARENT_PROCESS_LEVEL="\r\n'
-        'set "_PYI_ARCHIVE_FILE="\r\n'
-        f'"%SYS%\\taskkill.exe" /f /pid {pid} >> %LOG% 2>&1\r\n'
-        f'"%SYS%\\taskkill.exe" /f /im "{img}" >> %LOG% 2>&1\r\n'
-        "set /a N=0\r\n"
-        ":wait\r\n"
-        "set /a N+=1\r\n"
-        "if %N% GTR 60 goto launch\r\n"
-        f'move /y "{cur}" "{cur}.old" >> %LOG% 2>&1\r\n'
-        f'move /y "{new_exe}" "{cur}" >> %LOG% 2>&1\r\n'
-        f'if exist "{new_exe}" (\r\n'
-        '  "%SYS%\\ping.exe" -n 2 127.0.0.1 >nul\r\n'
-        "  goto wait\r\n"
-        ")\r\n"
-        ":launch\r\n"
-        '"%SYS%\\ping.exe" -n 3 127.0.0.1 >nul\r\n'
-        "set /a T=0\r\n"
-        ":try\r\n"
-        "set /a T+=1\r\n"
-        "echo [%date% %time%] start attempt %T% >> %LOG%\r\n"
-        f'start "" "{cur}"\r\n'
-        '"%SYS%\\ping.exe" -n 8 127.0.0.1 >nul\r\n'
-        f'"%SYS%\\tasklist.exe" /v /fi "imagename eq {img}" /nh 2>nul | "%SYS%\\findstr.exe" /i /c:"Error" >nul\r\n'
-        "if not errorlevel 1 goto badstart\r\n"
-        f'"%SYS%\\tasklist.exe" /fi "imagename eq {img}" /nh 2>nul | "%SYS%\\findstr.exe" /i /c:"{img}" >nul\r\n'
-        "if not errorlevel 1 goto ok\r\n"
-        ":badstart\r\n"
-        f'"%SYS%\\taskkill.exe" /f /im "{img}" >nul 2>&1\r\n'
-        '"%SYS%\\ping.exe" -n 3 127.0.0.1 >nul\r\n'
-        "if %T% LSS 3 goto try\r\n"
-        "echo [%date% %time%] new build failed, rolling back >> %LOG%\r\n"
-        f'if not exist "{cur}.old" goto cleanup\r\n'
-        f'move /y "{cur}" "{cur}.bad" >nul 2>&1\r\n'
-        f'move /y "{cur}.old" "{cur}" >nul 2>&1\r\n'
-        f'start "" "{cur}"\r\n'
-        "goto cleanup\r\n"
-        ":ok\r\n"
-        "echo [%date% %time%] update ok >> %LOG%\r\n"
-        ":cleanup\r\n"
-        '"%SYS%\\ping.exe" -n 4 127.0.0.1 >nul\r\n'
-        "set /a C=0\r\n"
-        ":clean\r\n"
-        f'del /f /q "{cur}.old" >nul 2>&1\r\n'
-        f'del /f /q "{cur}.bad" >nul 2>&1\r\n'
-        f'if not exist "{cur}.bad" goto selfdel\r\n'
-        "set /a C+=1\r\n"
-        "if %C% GTR 10 goto selfdel\r\n"
-        '"%SYS%\\ping.exe" -n 3 127.0.0.1 >nul\r\n'
-        "goto clean\r\n"
-        ":selfdel\r\n"
-        'del /f /q "%~f0" >nul 2>&1\r\n'
-    )
+_UPDATE_DIR: "Path | None" = None
 
 
-def _spawn_updater_bat(new_exe: str) -> None:
-    """生成并启动自更新批处理：强杀当前进程 → 循环等文件解锁 → 备份 → 替换 → 重启 → 清理。
+def _update_dir() -> Path:
+    """更新包与日志的固定落点：%LOCALAPPDATA%\\PocketDesk\\update（不可写时退回 TEMP）。"""
+    global _UPDATE_DIR
+    if _UPDATE_DIR is not None:
+        return _UPDATE_DIR
+    candidates = [
+        Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "PocketDesk" / "update",
+        Path(tempfile.gettempdir()) / "pocketdesk_update",
+    ]
+    for base in candidates:
+        try:
+            base.mkdir(parents=True, exist_ok=True)
+            probe = base / ".write_test"
+            probe.write_bytes(b"1")
+            probe.unlink()
+            _UPDATE_DIR = base
+            return base
+        except OSError:
+            continue
+    _UPDATE_DIR = Path(tempfile.gettempdir())
+    return _UPDATE_DIR
 
-    不依赖本进程优雅退出：bat 内部按 PID 强杀（对改名过的 exe 也有效）；
-    用重试循环替代 timeout（timeout 在 stdin 被重定向时会立即报错退出），
-    即便 quit() 失败也能完成替换重启。
+
+def _ulog(msg: str) -> None:
+    """写自更新日志。尽力而为：任何异常都不能影响升级主流程。"""
+    try:
+        with open(_update_dir() / "update.log", "a", encoding="utf-8", errors="replace") as fh:
+            fh.write(time.strftime("[%Y-%m-%d %H:%M:%S] ") + msg + "\n")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _apply_update(new_exe: str) -> "tuple[bool, str]":
+    """在当前进程内完成替换：改名运行中的 exe → 拷入新版 → 拉起新进程。
+
+    运行中的 exe 允许改名（只是不能删除/覆盖），所以不需要外部批处理脚本：
+    之前用 cmd + %TEMP%\\*.bat 的做法一旦脚本没生成/被杀软拦下，界面就会永远停在
+    「正在重启升级…」，用户只能强杀。现在每一步都有日志、失败必回滚并返回原因。
     """
     cur = Path(sys.executable).resolve()
-    bat = Path(tempfile.gettempdir()) / "pocketdesk_update.bat"
-    bat.write_text(_update_bat_text(cur, str(new_exe), os.getpid(), cur.name),
-                   encoding="gbk", errors="replace")
-    # 剔除 PyInstaller onefile 注入的 _PYI_* 变量：新实例若继承旧实例的解压目录指针，
-    # 可能在旧目录被清理后加载 python3xx.dll 失败（Failed to load Python DLL）。
+    new = Path(new_exe)
+    _ulog("=" * 46)
+    _ulog(f"apply start pid={os.getpid()} cur={cur} new={new}")
+
+    if not new.is_file():
+        return False, "更新包已丢失（可能被杀毒软件隔离），请重新下载"
+    size = new.stat().st_size
+    if size < 1024 * 1024:
+        return False, f"更新包不完整（{size} 字节），请重新下载"
+    try:
+        with open(new, "rb") as fh:
+            magic = fh.read(2)
+    except OSError as exc:
+        return False, f"读取更新包失败：{exc}"
+    if magic != b"MZ":
+        return False, "更新包校验失败（不是 Windows 程序），请重新下载"
+
+    old = cur.with_name(cur.name + ".old")
+    tmp = cur.with_name(cur.name + ".new")
+    for stale in (old, tmp, cur.with_name(cur.name + ".bad")):
+        try:
+            if stale.exists():
+                stale.unlink()
+        except OSError:
+            pass
+
+    def _rollback(reason: str) -> "tuple[bool, str]":
+        """任何一步失败都把原路径恢复成旧版，绝不留下一个残缺的 exe。"""
+        _ulog("rollback: " + reason)
+        try:
+            if old.exists():
+                try:
+                    if cur.exists():
+                        cur.unlink()
+                except OSError:
+                    pass
+                os.replace(str(old), str(cur))
+                _ulog("rollback ok, old build restored")
+        except OSError as exc:
+            _ulog(f"rollback failed: {exc}")
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
+        return False, reason
+
+    # 先拷到同目录的 .new：58MB 的落盘放在改名之前，把"原路径真空期"压到一次 rename 的时间。
+    try:
+        shutil.copy2(str(new), str(tmp))
+        if tmp.stat().st_size != size:
+            raise OSError("写入后大小不一致")
+        _ulog(f"staged new build ({size} bytes) -> {tmp.name}")
+    except OSError as exc:
+        return _rollback(f"写入新版本失败：{exc}")
+
+    try:
+        os.replace(str(cur), str(old))          # 运行中的 exe 允许改名，不允许删除
+        _ulog(f"renamed running exe -> {old.name}")
+        os.replace(str(tmp), str(cur))           # 秒级完成，原路径立刻有可执行文件
+    except OSError as exc:
+        _ulog(f"swap failed: {exc}")
+        return _rollback(f"无法替换程序文件（被占用或无权限）：{exc}")
+
     env = {k: v for k, v in os.environ.items() if not k.startswith("_PYI")}
-    subprocess.Popen(["cmd", "/c", str(bat)],
-                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                     stderr=subprocess.DEVNULL, env=env)
+    flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
+        subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    try:
+        proc = subprocess.Popen(
+            [str(cur), "--after-update"], cwd=str(cur.parent), env=env, close_fds=True,
+            creationflags=flags, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        _ulog(f"new build launched, pid={proc.pid}")
+    except OSError as exc:
+        return _rollback(f"启动新版本失败：{exc}")
+
+    try:
+        new.unlink()
+    except OSError:
+        pass
+    return True, ""
+
+
+def _cleanup_update_leftovers() -> None:
+    """启动时清理上一轮更新遗留：<exe>.old / .bad 与过期安装包。"""
+    try:
+        cur = Path(sys.executable).resolve()
+        for p in (cur.with_name(cur.name + ".old"), cur.with_name(cur.name + ".new"),
+                  cur.with_name(cur.name + ".bad")):
+            try:
+                if p.exists():
+                    p.unlink()
+                    _ulog(f"cleaned leftover {p.name}")
+            except OSError:
+                pass
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        cutoff = time.time() - 6 * 3600
+        for f in _update_dir().glob("PocketDesk-*.exe"):
+            try:
+                if f.stat().st_mtime < cutoff:
+                    f.unlink()
+            except OSError:
+                pass
+    except Exception:  # noqa: BLE001
+        pass
 
 
 class UpdateDialog(RoundDialog):
@@ -953,6 +1023,7 @@ class UpdateDialog(RoundDialog):
         self.portable = portable
         self._worker: UpdateDownloadWorker | None = None
         self._tmp_file: Path | None = None
+        self._failed = False
 
         v = QVBoxLayout(self)
         v.setContentsMargins(26, 22, 26, 20)
@@ -983,6 +1054,7 @@ class UpdateDialog(RoundDialog):
         self.status = self._text(
             "免安装版不做自动替换，请点「去下载」到发布页手动下载新版 exe 覆盖"
             if portable else "", "#8b9ab8")
+        self.status.setWordWrap(True)
         v.addWidget(self.status)
 
         btns = QHBoxLayout()
@@ -1014,8 +1086,8 @@ class UpdateDialog(RoundDialog):
         return lab
 
     def _primary_action(self) -> None:
-        """免安装版：打开浏览器到发布页；安装版：进入下载替换流程。"""
-        if self.portable:
+        """免安装版/升级失败：打开浏览器到发布页手动下载；安装版：进入下载替换流程。"""
+        if self.portable or self._failed:
             webbrowser.open(self.rel["html_url"])
             self.reject()
             return
@@ -1028,8 +1100,7 @@ class UpdateDialog(RoundDialog):
             webbrowser.open(self.rel["html_url"])
             self.reject()
             return
-        import tempfile
-        self._tmp_file = Path(tempfile.gettempdir()) / str(asset["name"])
+        self._tmp_file = _update_dir() / str(asset["name"])
         self.progress.setVisible(True)
         self.install_btn.setEnabled(False)
         self.install_btn.setText("下载中…")
@@ -1049,21 +1120,30 @@ class UpdateDialog(RoundDialog):
 
     def _on_done(self, ok: bool, info: str) -> None:
         if not ok:
-            self.progress.setVisible(False)
-            self.install_btn.setEnabled(True)
-            self.install_btn.setText("重试下载")
-            msg = str(info)[:80]
-            if "404" in msg:
-                msg += "（新版本可能还在上传，稍等 1-2 分钟再点重试）"
-            else:
-                msg += "（可到 GitHub 发布页手动下载）"
-            self.status.setText(f"下载失败：{msg}")
+            self._fail("下载失败：" + str(info)[:80])
             return
-        self.status.setText("下载完成，正在重启升级…")
-        self.install_btn.setText("重启升级中…")
-        _spawn_updater_bat(str(self._tmp_file))
-        # 延迟退出给 bat 落地时间；即便退出失败，bat 也会按 PID 强杀本进程完成替换
-        QTimer.singleShot(600, QApplication.instance().quit)
+        # 之前的版本在这里生成 %TEMP%\*.bat 交给 cmd 执行，脚本一旦没落地就永远停在
+        # 「正在重启升级…」。改成进程内替换：有日志、失败必回滚、失败必给出原因和出口。
+        self.progress.setValue(100)
+        self.status.setText("下载完成，正在替换文件并重启…")
+        self.install_btn.setText("正在重启…")
+        self.repaint()
+        QApplication.processEvents()
+        ok, err = _apply_update(str(self._tmp_file))
+        if not ok:
+            self._fail("升级失败：" + err)
+            return
+        _ulog("app exiting to let new build take over")
+        os._exit(0)
+
+    def _fail(self, msg: str) -> None:
+        """失败绝不留在假进度上：把原因摆到界面，并给手动下载的出口。"""
+        self._failed = True
+        self.status.setStyleSheet("color:#f87171;font-size:12px;")
+        self.status.setText(msg)
+        self.progress.setVisible(False)
+        self.install_btn.setEnabled(True)
+        self.install_btn.setText("手动下载新版")
 
 
 def _app_name_ok(name: str) -> bool:
@@ -2994,16 +3074,22 @@ class MainWindow(QMainWindow):
         self.last_logs = len(logs)
 
 
-def _acquire_single_instance() -> bool:
+def _acquire_single_instance(wake: bool = True) -> bool:
     """Windows 命名互斥体防重复启动；已有实例时唤起其窗口并返回 False。"""
     if sys.platform != "win32":
         return True
     import ctypes
     kernel32 = ctypes.windll.kernel32
-    user32 = ctypes.windll.user32
-    kernel32.CreateMutexW(None, False, "PocketDesk_SingleInstance_Mutex")
+    handle = kernel32.CreateMutexW(None, False, "PocketDesk_SingleInstance_Mutex")
     if kernel32.GetLastError() != 183:  # ERROR_ALREADY_EXISTS
         return True
+    # 拿到的其实是"已存在互斥体"的句柄，必须关掉：否则旧进程退出后互斥体仍被本进程
+    # 维系，重试时一直报已存在（升级重启等待会死循环）。
+    if handle:
+        kernel32.CloseHandle(handle)
+    if not wake:
+        return False
+    user32 = ctypes.windll.user32
     hwnd = user32.FindWindowW(None, "PocketDesk · 掌中桌面")
     if hwnd:
         if user32.IsIconic(hwnd):
@@ -3012,10 +3098,25 @@ def _acquire_single_instance() -> bool:
     return False
 
 
+def _wait_single_instance(after_update: bool) -> bool:
+    """升级后重启时旧进程可能还没退干净：最多等 15 秒再放弃。"""
+    deadline = time.time() + 15
+    while True:
+        if _acquire_single_instance(wake=not after_update):
+            return True
+        if not after_update or time.time() > deadline:
+            return False
+        time.sleep(0.3)
+
+
 def main() -> None:
-    if not _acquire_single_instance():
+    after_update = "--after-update" in sys.argv
+    if not _wait_single_instance(after_update):
         srv.log("已有 PocketDesk 在运行，本窗口已唤起原窗口")
         return
+    _cleanup_update_leftovers()
+    if after_update:
+        _ulog(f"updated build started v{srv.APP_VERSION} pid={os.getpid()}")
     api = Api()
     app = QApplication(sys.argv)
     app.setFont(QFont("Microsoft YaHei UI", 10))
