@@ -242,6 +242,8 @@ jobs:
           path: release-assets
 
       - name: Build release notes from CHANGELOG.md
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           v=$(tr -d '[:space:]' < VERSION)
           # 截取 CHANGELOG 中「## v<当前版本>」到下一个「## 」之间的内容，去掉开头空行
@@ -255,7 +257,7 @@ jobs:
             echo "::error::CHANGELOG.md 中 v${v} 段落为空"
             exit 1
           fi
-          prev=$(git describe --tags --abbrev=0 "${GITHUB_REF_NAME}^" 2>/dev/null || true)
+          prev=$(gh release list --limit 5 --json tagName --jq '.[].tagName' 2>/dev/null | grep -v "^${GITHUB_REF_NAME}$" | head -1 || true)
           if [ -n "$prev" ]; then
             printf '\n---\n\n**完整对比**：[%s...%s](https://github.com/jycao2/pocketdesk/compare/%s...%s)\n' \
               "$prev" "${GITHUB_REF_NAME}" "$prev" "${GITHUB_REF_NAME}" >> release-notes.md
