@@ -26,6 +26,7 @@ jobs:
       - name: Build exe
         env:
           PD_SKIP_BUMP: '1'
+          PYTHONIOENCODING: 'utf-8'
         run: python pc/build_pc.py
 
       - name: Rename artifact
@@ -52,9 +53,13 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Make gradlew executable
+        run: chmod +x mobile/android/gradlew
+
       - name: Build APK
         env:
           PD_SKIP_BUMP: '1'
+          PYTHONIOENCODING: 'utf-8'
         run: python mobile/build_apk.py
 
       - name: Rename artifact

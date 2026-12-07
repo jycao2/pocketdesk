@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
+import html
 import json
 import os
 import re
@@ -64,27 +65,62 @@ def _gh_request(url: str, timeout: int = 12) -> urllib.request.Request:
     })
 
 
+def _release_from_atom() -> dict:
+    """GitHub 匿名 API 限流（60 次/小时）时的兜底：解析 releases.atom（不限流）。"""
+    import xml.etree.ElementTree as ET
+    with urllib.request.urlopen(_gh_request(f"https://github.com/{GH_REPO}/releases.atom")) as r:
+        root = ET.fromstring(r.read().decode("utf-8"))
+    ns = {"a": "http://www.w3.org/2005/Atom"}
+    entry = root.find("a:entry", ns)
+    if entry is None:
+        raise RuntimeError("无发布版本")
+    link = entry.findtext("a:id", default="", namespaces=ns)
+    tag = link.rstrip("/").rsplit("/", 1)[-1] if link else ""
+    ver = tag.lstrip("v")
+    title = entry.findtext("a:title", default="", namespaces=ns).strip()
+    # content 为 HTML，剥标签转纯文本
+    raw = entry.findtext("a:content", default="", namespaces=ns) or ""
+    notes = html.unescape(re.sub(r"<[^>]+>", "\n", raw)).strip() or title or "暂无更新说明。"
+    notes = re.sub(r"\n{2,}", "\n", notes)
+    base = f"https://github.com/{GH_REPO}/releases/download/{tag}"
+    return {
+        "tag": tag,
+        "version": ver,
+        "notes": notes,
+        "htmlUrl": f"https://github.com/{GH_REPO}/releases/tag/{tag}",
+        "apk": {"name": f"PocketDesk-v{ver}-android.apk",
+                "url": f"{base}/PocketDesk-v{ver}-android.apk",
+                "size": 0},
+    }
+
+
 def fetch_release_info(max_age: int = 600) -> dict:
-    """查询 GitHub 最新 Release（带 10 分钟缓存），供手机端检查 APK 更新。"""
+    """查询 GitHub 最新 Release（带 10 分钟缓存），供手机端检查 APK 更新。
+
+    优先走 REST API；被限流/失败时退回 releases.atom 兜底。
+    """
     now = time.time()
     if _GH_CACHE["data"] and now - _GH_CACHE["t"] < max_age:
         return _GH_CACHE["data"]
-    with urllib.request.urlopen(
-            _gh_request(f"https://api.github.com/repos/{GH_REPO}/releases/latest")) as r:
-        data = json.loads(r.read().decode("utf-8"))
-    apk = None
-    for a in data.get("assets", []):
-        if str(a.get("name", "")).endswith(".apk"):
-            apk = {"name": str(a["name"]), "url": str(a["browser_download_url"]),
-                   "size": int(a.get("size", 0))}
-            break
-    info = {
-        "tag": str(data.get("tag_name", "")),
-        "version": str(data.get("tag_name", "")).lstrip("v"),
-        "notes": str(data.get("body") or "暂无更新说明。"),
-        "htmlUrl": str(data.get("html_url", "")),
-        "apk": apk,
-    }
+    try:
+        with urllib.request.urlopen(
+                _gh_request(f"https://api.github.com/repos/{GH_REPO}/releases/latest")) as r:
+            data = json.loads(r.read().decode("utf-8"))
+        apk = None
+        for a in data.get("assets", []):
+            if str(a.get("name", "")).endswith(".apk"):
+                apk = {"name": str(a["name"]), "url": str(a["browser_download_url"]),
+                       "size": int(a.get("size", 0))}
+                break
+        info = {
+            "tag": str(data.get("tag_name", "")),
+            "version": str(data.get("tag_name", "")).lstrip("v"),
+            "notes": str(data.get("body") or "暂无更新说明。"),
+            "htmlUrl": str(data.get("html_url", "")),
+            "apk": apk,
+        }
+    except Exception:  # noqa: BLE001 — API 限流/断网时退回 atom feed
+        info = _release_from_atom()
     _GH_CACHE.update(t=now, data=info)
     return info
 

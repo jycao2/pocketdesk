@@ -788,29 +788,24 @@ def ver_tuple(v: str) -> tuple[int, ...]:
 
 
 def fetch_latest_release(timeout: int = 10) -> dict | None:
-    """查询 GitHub 最新 Release：{tag, ver, notes, html_url, pc_asset, apk_asset}。"""
-    req = urllib.request.Request(GH_API_LATEST, headers={
-        "User-Agent": "PocketDesk-Updater",
-        "Accept": "application/vnd.github+json",
-    })
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        data = json.loads(r.read().decode("utf-8"))
-    if str(data.get("draft", "false")).lower() == "true" or data.get("draft"):
+    """查询 GitHub 最新 Release（内部复用服务端实现，含 atom feed 限流兜底）。"""
+    try:
+        info = srv.fetch_release_info()
+    except Exception:
         return None
-    pc_asset = apk_asset = None
-    for a in data.get("assets", []):
-        name = str(a.get("name", ""))
-        if name.endswith(".exe"):
-            pc_asset = a
-        elif name.endswith(".apk"):
-            apk_asset = a
+    if not info or not info.get("tag"):
+        return None
+    ver = info["version"]
+    base = f"https://github.com/{GH_REPO}/releases/download/{info['tag']}"
     return {
-        "tag": str(data.get("tag_name", "")),
-        "ver": str(data.get("tag_name", "")).lstrip("v"),
-        "notes": str(data.get("body", "") or "本次更新暂无说明。"),
-        "html_url": str(data.get("html_url", f"https://github.com/{GH_REPO}/releases")),
-        "pc_asset": pc_asset,
-        "apk_asset": apk_asset,
+        "tag": info["tag"],
+        "ver": ver,
+        "notes": info["notes"],
+        "html_url": info["htmlUrl"] or f"https://github.com/{GH_REPO}/releases",
+        "pc_asset": {"name": f"PocketDesk-v{ver}-win64.exe",
+                     "browser_download_url": f"{base}/PocketDesk-v{ver}-win64.exe"},
+        "apk_asset": {"name": f"PocketDesk-v{ver}-android.apk",
+                      "browser_download_url": f"{base}/PocketDesk-v{ver}-android.apk"},
     }
 
 
