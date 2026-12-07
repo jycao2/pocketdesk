@@ -1,7 +1,11 @@
 ; PocketDesk 安装包（Inno Setup 6）
-; 编译：ISCC.exe /DMyAppVersion=1.0.36 pc\installer.iss
-; 产物：dist\PocketDesk-v<版本>-win64-setup.exe
-; 说明：安装到用户目录（无需管理员），会带 installed.flag 以启用应用内热更新。
+; 编译：ISCC.exe /DMyAppVersion=1.0.40 pc\installer.iss
+; 产物：dist\PocketDesk-v<版本>-setup.exe
+; 说明：
+;   1. 安装到用户目录（无需管理员），会带 installed.flag 以启用应用内热更新；
+;   2. 三个架构（win64 / win7-64 / win7-32）共用这一个脚本：各自 job 打完 exe 后编译，
+;      再由 CI 把产物改名成 PocketDesk-v<版本>-<架构>-setup.exe；
+;   3. 共用同一个 AppId 与安装目录 —— 同一台机器只会装其中一个架构，装另一个等于原地换版本。
 
 #ifndef MyAppVersion
   #define MyAppVersion "0.0.0"
@@ -20,7 +24,7 @@ DefaultGroupName=PocketDesk
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 OutputDir=..\dist
-OutputBaseFilename=PocketDesk-v{#MyAppVersion}-win64-setup
+OutputBaseFilename=PocketDesk-v{#MyAppVersion}-setup
 SetupIconFile=app.ico
 UninstallDisplayIcon={app}\PocketDesk.exe
 Compression=lzma2/max

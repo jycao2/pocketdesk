@@ -35,14 +35,16 @@
 
 ## 下载安装
 
-到 [Releases](https://github.com/jycao2/pocketdesk/releases) 下载对应安装包（每次发布 5 个包，版本号一致）：
+到 [Releases](https://github.com/jycao2/pocketdesk/releases) 下载对应安装包（每次发布 7 个包，版本号一致）：
 
 | 包 | 文件 | 系统要求 | 说明 |
 |---|---|---|---|
 | 电脑端安装版（推荐） | `PocketDesk-v*.*.*-win64-setup.exe` | Windows 10 / 11 64 位 | 安装到用户目录，带桌面快捷方式与卸载项，**支持应用内自动更新** |
 | 电脑端免安装版 | `PocketDesk-v*.*.*-win64.exe` | Windows 10 / 11 64 位 | 单文件绿色版，双击即用；**不自动替换**，更新时跳转发布页手动下载 |
-| 电脑端 Win7 64 位 | `PocketDesk-v*.*.*-win7-64.exe` | Windows 7 / 8 / 8.1 64 位 | 免安装版 |
-| 电脑端 Win7 32 位 | `PocketDesk-v*.*.*-win7-32.exe` | Windows 7 / 8 / 8.1 32 位（也兼容 64 位系统） | 免安装版 |
+| 电脑端 Win7 64 位安装版 | `PocketDesk-v*.*.*-win7-64-setup.exe` | Windows 7 / 8 / 8.1 64 位 | 安装版，**支持应用内自动更新** |
+| 电脑端 Win7 64 位免安装 | `PocketDesk-v*.*.*-win7-64.exe` | Windows 7 / 8 / 8.1 64 位 | 单文件绿色版 |
+| 电脑端 Win7 32 位安装版 | `PocketDesk-v*.*.*-win7-32-setup.exe` | Windows 7 / 8 / 8.1 32 位（也兼容 64 位系统） | 安装版，**支持应用内自动更新** |
+| 电脑端 Win7 32 位免安装 | `PocketDesk-v*.*.*-win7-32.exe` | Windows 7 / 8 / 8.1 32 位（也兼容 64 位系统） | 单文件绿色版 |
 | 手机端 | `PocketDesk-v*.*.*-android.apk` | Android 5.0+ | 安装时允许「未知来源」即可 |
 
 > Win7/8 包基于 Qt 5（PySide2）构建；Win10 及以上请优先使用 `win64` 包（Qt 6，性能与渲染更好）。

@@ -18,6 +18,7 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.MediaStore;
+import android.provider.Settings;
 import android.text.TextUtils;
 import android.util.Base64;
 import android.view.View;
@@ -421,92 +422,215 @@ public class MainActivity extends Activity {
     private final BroadcastReceiver updateReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
-            long id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1);
-            if (id != updateDownloadId) {
-                return;
-            }
-            DownloadManager dm = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
-            Cursor c = dm.query(new DownloadManager.Query().setFilterById(id));
-            boolean ok = false;
-            String reason = "";
-            if (c != null && c.moveToFirst()) {
-                int status = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS));
-                ok = status == DownloadManager.STATUS_SUCCESSFUL;
-                if (!ok) {
-                    int code = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON));
-                    reason = "错误码 " + code;
-                }
-                c.close();
-            }
-            File apk = new File(getExternalFilesDir("update"), updateFileName == null
-                    ? "PocketDesk-update.apk" : updateFileName);
-            if (ok && apk.exists() && apk.length() > 0) {
-                Toast.makeText(MainActivity.this, "更新包下载完成，正在启动安装…", Toast.LENGTH_LONG).show();
-                installApk(apk);
-            } else {
-                Toast.makeText(MainActivity.this, "更新包下载失败（" + reason + "），请稍后重试",
-                        Toast.LENGTH_LONG).show();
+            // 广播里抛出的任何异常都会直接干掉进程（用户侧表现就是「点更新后闪退」），全部兜住
+            try {
+                onDownloadFinished(intent);
+            } catch (Throwable t) {
+                toast("更新包处理失败：" + t.getMessage());
             }
         }
     };
 
-    /** 通过系统 DownloadManager 下载更新包（通知栏自带进度条）。 */
-    private void startUpdateDownload(String url) {
-        if (url == null || url.isEmpty()) {
+    private File pendingApk = null;
+
+    private void onDownloadFinished(Intent intent) {
+        long id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1);
+        if (id != updateDownloadId) {
             return;
         }
-        if (!updateReceiverRegistered) {
-            // DOWNLOAD_COMPLETE 为受保护系统广播，无需 RECEIVER_EXPORTED 标记
-            registerReceiver(updateReceiver,
-                    new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE));
-            updateReceiverRegistered = true;
+        DownloadManager dm = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
+        if (dm == null) {
+            toast("系统下载服务不可用，请稍后重试");
+            return;
         }
-        String fileName = url.contains("asset=") ? "" : "PocketDesk-update.apk";
-        // 文件名取代理地址里 asset 参数指向的原始文件名
-        // 注意：decode(String, Charset) 重载是 API 33 才有的，低版本会 NoSuchMethodError，必须用 UTF-8 字符串重载
+        boolean ok = false;
+        String reason = "";
+        Cursor c = dm.query(new DownloadManager.Query().setFilterById(id));
+        if (c != null) {
+            try {
+                if (c.moveToFirst()) {
+                    int status = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS));
+                    ok = status == DownloadManager.STATUS_SUCCESSFUL;
+                    if (!ok) {
+                        int code = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON));
+                        reason = "错误码 " + code;
+                    }
+                }
+            } finally {
+                c.close();
+            }
+        }
+        File dir = getExternalFilesDir("update");
+        File apk = new File(dir == null ? getFilesDir() : dir,
+                updateFileName == null ? "PocketDesk-update.apk" : updateFileName);
+        if (ok && apk.exists() && apk.length() > 0) {
+            ulog("download ok, apk=" + apk.getAbsolutePath() + " size=" + apk.length());
+            toast("更新包下载完成，正在启动安装…");
+            installApk(apk);
+        } else {
+            ulog("download failed: " + reason);
+            toast("更新包下载失败（" + reason + "），请稍后重试");
+        }
+    }
+
+    /** 通过系统 DownloadManager 下载更新包（通知栏自带进度条）。任何异常都只提示，不闪退。 */
+    private void startUpdateDownload(String url) {
+        ulog("start url=" + url);
+        try {
+            String abs = absolutize(url);
+            if (abs == null) {
+                ulog("bad url, webView=" + (webView == null ? "null" : webView.getUrl()));
+                toast("更新地址无效，请重试");
+                return;
+            }
+            ulog("absolute url=" + abs);
+            registerUpdateReceiver();
+            String fileName = desiredFileName(abs);
+            updateFileName = fileName;
+            DownloadManager dm = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
+            if (dm == null) {
+                toast("系统下载服务不可用，请稍后重试");
+                return;
+            }
+            DownloadManager.Request req = new DownloadManager.Request(Uri.parse(abs));
+            req.setTitle("PocketDesk 更新包");
+            req.setDescription("下载完成后将提示安装新版本");
+            req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+            req.setDestinationInExternalFilesDir(this, "update", fileName);
+            updateDownloadId = dm.enqueue(req);
+            ulog("enqueued id=" + updateDownloadId + " file=" + fileName);
+            toast("开始下载更新，可在通知栏查看进度");
+        } catch (Throwable t) {
+            updateDownloadId = -1;
+            ulog("enqueue failed: " + t);
+            toast("下载任务创建失败：" + t.getMessage());
+        }
+    }
+
+    private void registerUpdateReceiver() {
+        if (updateReceiverRegistered) {
+            return;
+        }
+        try {
+            // targetSdk 33+ 注册广播必须声明导出性，否则 SecurityException 直接闪退；
+            // ContextCompat 会按系统版本自动决定是否需要该 flag（Android 5.0 也兼容）。
+            ContextCompat.registerReceiver(this, updateReceiver,
+                    new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE),
+                    ContextCompat.RECEIVER_NOT_EXPORTED);
+            updateReceiverRegistered = true;
+        } catch (Throwable ignore) {
+            // 注册失败不至于崩，用户仍可从通知栏关闭后重试
+        }
+    }
+
+    /** 相对地址（/api/...）按当前网页的 host 补全成绝对地址：DownloadManager 只认 http/https。 */
+    private String absolutize(String url) {
+        if (url == null) {
+            return null;
+        }
+        String u = url.trim();
+        if (u.startsWith("http://") || u.startsWith("https://")) {
+            return u;
+        }
+        String base = webView.getUrl();
+        if (base == null) {
+            return null;
+        }
+        Uri b = Uri.parse(base);
+        String scheme = b.getScheme();
+        String host = b.getAuthority();
+        if (scheme == null || host == null) {
+            return null;
+        }
+        if (!u.startsWith("/")) {
+            u = "/" + u;
+        }
+        return scheme + "://" + host + u;
+    }
+
+    /** 从代理地址的 asset 参数里取原始 APK 文件名，取不到就用默认名。 */
+    private String desiredFileName(String url) {
         String decoded = url;
         try {
+            // decode(String, Charset) 重载是 API 33 才有的，低版本会 NoSuchMethodError
             decoded = java.net.URLDecoder.decode(url, "UTF-8");
         } catch (Exception ignore) {
             // 解码失败就用原始 url
         }
         int a = decoded.indexOf("asset=");
-        if (a >= 0) {
-            String asset = decoded.substring(a + 6);
-            fileName = asset.split("\\?")[0].contains("/")
-                    ? asset.split("\\?")[0].substring(asset.split("\\?")[0].lastIndexOf('/') + 1)
-                    : "PocketDesk-update.apk";
+        if (a < 0) {
+            return "PocketDesk-update.apk";
         }
-        if (fileName == null || fileName.isEmpty() || !fileName.endsWith(".apk")) {
-            fileName = "PocketDesk-update.apk";
-        }
-        updateFileName = fileName;
-        DownloadManager.Request req = new DownloadManager.Request(Uri.parse(url));
-        req.setTitle("PocketDesk 更新包");
-        req.setDescription("下载完成后将提示安装新版本");
-        req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-        req.setDestinationInExternalFilesDir(this, "update", fileName);
-        DownloadManager dm = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
+        String asset = decoded.substring(a + 6).split("\\?")[0];
+        int slash = asset.lastIndexOf('/');
+        String name = slash >= 0 ? asset.substring(slash + 1) : "";
+        return name.endsWith(".apk") ? name : "PocketDesk-update.apk";
+    }
+
+    /** 用系统安装器安装已下载的 APK；缺「安装未知应用」权限时引导去开启，返回后自动续装。 */
+    private void installApk(File apk) {
         try {
-            updateDownloadId = dm.enqueue(req);
-            Toast.makeText(this, "开始下载更新，可在通知栏查看进度", Toast.LENGTH_SHORT).show();
-        } catch (Exception e) {
-            updateDownloadId = -1;
-            Toast.makeText(this, "下载任务创建失败：" + e.getMessage(), Toast.LENGTH_LONG).show();
+            if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
+                pendingApk = apk;
+                toast("请允许 PocketDesk 安装应用，返回后会自动继续安装");
+                try {
+                    startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:" + getPackageName())));
+                } catch (Exception ignore) {
+                    // 个别 ROM 没有该设置页，忽略即可
+                }
+                return;
+            }
+            Uri uri = FileProvider.getUriForFile(this, "com.pocketdesk.app.fileprovider", apk);
+            Intent it = new Intent(Intent.ACTION_VIEW);
+            it.setDataAndType(uri, "application/vnd.android.package-archive");
+            it.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(it);
+        } catch (Throwable t) {
+            ulog("install intent failed: " + t);
+            toast("无法启动安装：" + t.getMessage() + "（可在通知栏点开下载好的安装包）");
         }
     }
 
-    /** 用系统安装器安装已下载的 APK。 */
-    private void installApk(File apk) {
-        Uri uri = FileProvider.getUriForFile(this, "com.pocketdesk.app.fileprovider", apk);
-        Intent it = new Intent(Intent.ACTION_VIEW);
-        it.setDataAndType(uri, "application/vnd.android.package-archive");
-        it.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+    private void toast(String msg) {
+        Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
+    }
+
+    /** 更新链路日志：写 应用外部目录/update.log，闪退或失败时能查到原因。 */
+    private void ulog(String msg) {
         try {
-            startActivity(it);
-        } catch (Exception e) {
-            Toast.makeText(this, "无法启动安装：" + e.getMessage(), Toast.LENGTH_LONG).show();
+            File f = new File(getExternalFilesDir(null), "update.log");
+            java.io.FileWriter w = new java.io.FileWriter(f, true);
+            w.write(new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US)
+                    .format(new Date()) + " " + msg + "\n");
+            w.close();
+        } catch (Throwable ignore) {
+            // 日志失败不影响主流程
         }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (pendingApk != null && Build.VERSION.SDK_INT >= 26
+                && getPackageManager().canRequestPackageInstalls()) {
+            File apk = pendingApk;
+            pendingApk = null;
+            installApk(apk);
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (updateReceiverRegistered) {
+            try {
+                unregisterReceiver(updateReceiver);
+            } catch (Throwable ignore) {
+                // 已注销或从未注册成功
+            }
+            updateReceiverRegistered = false;
+        }
+        super.onDestroy();
     }
 
     /** 打开扫码页（先确认相机权限）。ContextCompat/ActivityCompat 兼容 Android 5.0（API 21）。 */

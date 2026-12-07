@@ -10,8 +10,8 @@ android {
         applicationId 'com.pocketdesk.app'
         minSdk 21  // Android 5.0
         targetSdk 34
-        versionCode 10032
-        versionName '1.0.32'
+        versionCode 10040
+        versionName '1.0.40'
     }
 
     buildTypes {
