@@ -1612,6 +1612,7 @@ class MainWindow(QMainWindow):
         self.api = api
         self._diag_busy = False
         self._diag_last = 0.0
+        self._diag_last_running: bool | None = None  # 上次检测时的服务运行态
         self.api.upload_prompt_cb = self.on_upload_prompt
         self.api.pair_prompt_cb = self.on_pair_prompt
         self.uploadAsk.connect(self.show_upload_ask)
@@ -2033,6 +2034,9 @@ class MainWindow(QMainWindow):
         dv.setSpacing(10)
         dh = QHBoxLayout()
         dh.addWidget(self.label("公网通路检测", "cardTitle"))
+        self.diag_stamp = self.label("", "muted")
+        self.diag_stamp.setStyleSheet("color:#6f7f9f;font-size:11px;")
+        dh.addWidget(self.diag_stamp)
         dh.addStretch(1)
         self.diag_retry = FlatButton("重新检测")
         self.diag_retry.setObjectName("mini")
@@ -2562,6 +2566,7 @@ class MainWindow(QMainWindow):
         self._diag_busy = True
         self._diag_last = time.time()
         self.diag_retry.setEnabled(False)
+        self.diag_stamp.setText("检测中…")
         self.diag_placeholder.setText("正在检测各项通路…")
         self.diag_placeholder.show()
         threading.Thread(target=self._diag_worker, daemon=True).start()
@@ -2577,6 +2582,7 @@ class MainWindow(QMainWindow):
         self._diag_busy = False
         self._diag_last = time.time()
         self.diag_retry.setEnabled(True)
+        self.diag_stamp.setText(f"结果生成于 {time.strftime('%H:%M:%S')}")
         self.diag_placeholder.hide()
         while self.diag_box.count():
             item = self.diag_box.takeAt(0)
@@ -2991,13 +2997,18 @@ class MainWindow(QMainWindow):
         self.discovery_check.setChecked(bool(s["discovery"]))
         self.autostart_check.setChecked(bool(s["autostart"]))
 
-        # 公网模式：显示通路检测卡片并自动检测（30 秒内不重复跑）
+        # 公网模式：显示通路检测卡片并自动检测（30 秒内不重复跑；
+        # 但服务启停状态变化后必须立即重测，否则旧结果会和按钮状态打架）
+        running_now = bool(s["running"])
         if s.get("conn_mode") == "wan":
             self.diag_card.show()
+            if running_now != self._diag_last_running:
+                self._diag_last = 0  # 状态变了：丢掉 30 秒节流，马上重测
             if not self._diag_busy and time.time() - self._diag_last > 30:
                 self.start_diag()
         else:
             self.diag_card.hide()
+        self._diag_last_running = running_now
         with QSignalBlocker(self.recv_combo):
             self.recv_combo.setCurrentIndex(0 if bool(s.get("upload_confirm", True)) else 1)
         with QSignalBlocker(self.quality_slider):
