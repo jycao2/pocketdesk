@@ -31,6 +31,21 @@ jobs:
             exit 1
           fi
 
+      - name: Check CHANGELOG has section for this version
+        run: |
+          v=$(tr -d '[:space:]' < VERSION)
+          if ! grep -qE "^## v${v}([^0-9.]|$)" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md 中找不到「## v${v}」段落！发版前必须先写本次更新日志"
+            exit 1
+          fi
+          # 段落里至少要有几行实际内容（防止只写了标题）
+          n=$(awk -v p="^## v${v}([^0-9.]|$)" '$0 ~ p {f=1; next} f && /^## / {exit} f && NF {c++} END {print c+0}' CHANGELOG.md)
+          echo "changelog lines: $n"
+          if [ "$n" -lt 3 ]; then
+            echo "::error::CHANGELOG.md 中 v${v} 段落内容过少（$n 行），请补全更新说明"
+            exit 1
+          fi
+
   build-pc-win64:
     name: PC Win10/11 64-bit
     runs-on: windows-latest
@@ -218,11 +233,34 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0          # 需要历史 tag 来生成版本对比链接
 
       - uses: actions/download-artifact@v4
         with:
           merge-multiple: true
           path: release-assets
+
+      - name: Build release notes from CHANGELOG.md
+        run: |
+          v=$(tr -d '[:space:]' < VERSION)
+          # 截取 CHANGELOG 中「## v<当前版本>」到下一个「## 」之间的内容，去掉开头空行
+          awk -v p="^## v${v}([^0-9.]|$)" '
+            $0 ~ p { f=1; next }
+            f && /^## / { exit }
+            f { print }
+          ' CHANGELOG.md | sed -e '/./,$!d' > release-notes.md
+
+          if [ ! -s release-notes.md ]; then
+            echo "::error::CHANGELOG.md 中 v${v} 段落为空"
+            exit 1
+          fi
+          prev=$(git describe --tags --abbrev=0 "${GITHUB_REF_NAME}^" 2>/dev/null || true)
+          if [ -n "$prev" ]; then
+            printf '\n---\n\n**完整对比**：[%s...%s](https://github.com/jycao2/pocketdesk/compare/%s...%s)\n' \
+              "$prev" "${GITHUB_REF_NAME}" "$prev" "${GITHUB_REF_NAME}" >> release-notes.md
+          fi
+          echo "===== release notes ====="; cat release-notes.md
 
       - name: Create release with changelog
         env:
@@ -232,6 +270,6 @@ jobs:
           ls -la release-assets/
           gh release create "${GITHUB_REF_NAME}" release-assets/* \
             --title "PocketDesk v$v" \
-            --generate-notes \
+            --notes-file release-notes.md \
             --latest \
           || gh release upload "${GITHUB_REF_NAME}" release-assets/* --clobber

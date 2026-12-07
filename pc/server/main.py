@@ -65,6 +65,37 @@ def _gh_request(url: str, timeout: int = 12) -> urllib.request.Request:
     })
 
 
+def _md_to_plain(md: str) -> str:
+    """把 Release 正文（Markdown）转成适合弹窗直接显示的纯文本。
+
+    更新日志来自 CHANGELOG.md 的对应段落，弹窗是 QPlainTextEdit / <pre>，
+    不解析 Markdown，所以这里去掉标记符号，保留层级与项目符号。
+    """
+    out: list[str] = []
+    for line in (md or "").replace("\r\n", "\n").split("\n"):
+        s = line.rstrip()
+        if re.match(r"^\s*(?:\*\*完整对比\*\*|Full Changelog)", s):
+            continue                     # 版本对比链接不进弹窗
+        if re.match(r"^\s*[-*_]{3,}\s*$", s):
+            out.append("")               # 分隔线转空行
+            continue
+        m = re.match(r"^(#{1,6})\s*(.+?)\s*#*$", s)
+        if m:
+            text = m.group(2)
+            out.append(text if len(m.group(1)) >= 4 else f"【{text}】")
+            out.append("")
+            continue
+        s = re.sub(r"^\s*[-*+]\s+", "• ", s)
+        s = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", s)          # 图片
+        s = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", s)      # 链接留文字
+        s = re.sub(r"\*\*([^*]+)\*\*", r"\1", s)
+        s = re.sub(r"`([^`]+)`", r"\1", s)
+        out.append(s)
+    text = "\n".join(out)
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    return text
+
+
 def _release_from_atom() -> dict:
     """GitHub 匿名 API 限流（60 次/小时）时的兜底：解析 releases.atom（不限流）。"""
     import xml.etree.ElementTree as ET
@@ -80,7 +111,7 @@ def _release_from_atom() -> dict:
     title = entry.findtext("a:title", default="", namespaces=ns).strip()
     # content 为 HTML，剥标签转纯文本
     raw = entry.findtext("a:content", default="", namespaces=ns) or ""
-    notes = html.unescape(re.sub(r"<[^>]+>", "\n", raw)).strip() or title or "暂无更新说明。"
+    notes = _md_to_plain(html.unescape(re.sub(r"<[^>]+>", "\n", raw))) or title or "暂无更新说明。"
     notes = re.sub(r"\n{2,}", "\n", notes)
     base = f"https://github.com/{GH_REPO}/releases/download/{tag}"
     return {
@@ -115,7 +146,7 @@ def fetch_release_info(max_age: int = 600) -> dict:
         info = {
             "tag": str(data.get("tag_name", "")),
             "version": str(data.get("tag_name", "")).lstrip("v"),
-            "notes": str(data.get("body") or "暂无更新说明。"),
+            "notes": _md_to_plain(str(data.get("body") or "")) or "暂无更新说明。",
             "htmlUrl": str(data.get("html_url", "")),
             "apk": apk,
         }

@@ -50,6 +50,8 @@
 
 **更新方式**：**安装版**电脑端启动时自动检查新版本（设置页也可手动「检查更新」），弹窗内直接展示更新日志，确认后自动下载并替换重启；**免安装版**检查到新版本后跳转发布页手动下载覆盖（不自替换，避免中文路径/杀软干扰）。手机 App 连接电脑后自动检查，更新弹窗确认后经电脑代理下载 APK 并提示安装（手机无需访问 GitHub）。
 
+每次发布的更新内容维护在 [CHANGELOG.md](CHANGELOG.md)，发布时自动生成 Release 说明，应用内弹窗展示的就是这份内容。
+
 ## 工作原理
 
 - 电脑端：`pc/server/` 用 Python 标准库实现 HTTP/WebSocket 服务（端口 `8788`，可在设置中修改），`input_ctl.py` 通过 Windows API 注入鼠标键盘，`screen.py` 用 Pillow 抓屏经 JPEG 压缩下发；UDP `8790` 广播用于局域网发现
@@ -126,6 +128,7 @@ pocketdesk/
 │   ├── android/               Android 工程（Java + WebView + 扫码，minSdk 21）
 │   └── build_apk.py           Gradle 构建脚本
 ├── docs/screenshots/          界面截图
+├── CHANGELOG.md               更新日志（发版前手写，CI 截取为 Release 正文）
 ├── make_icons.py              图标生成
 ├── start.bat                  控制台方式启动 PC 端
 └── tests/                     冒烟测试与 GUI 离屏测试
