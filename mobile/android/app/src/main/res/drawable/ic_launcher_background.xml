@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 不透明的整幅背景：Android 自适应图标不能留透明边，否则桌面会出现白边 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <gradient
+        android:angle="315"
+        android:startColor="#0e1930"
+        android:centerColor="#243a72"
+        android:endColor="#3a2780" />
+</shape>

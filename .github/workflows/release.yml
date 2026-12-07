@@ -1,0 +1,93 @@
+name: Release
+
+# 推送 v* 标签触发发布：构建 PC exe 与 Android APK 两个包，并创建 GitHub Release
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-pc:
+    name: PC (Windows exe)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: pip install PySide6 pyinstaller pillow
+
+      - name: Build exe
+        env:
+          PD_SKIP_BUMP: '1'
+        run: python pc/build_pc.py
+
+      - name: Rename artifact
+        shell: pwsh
+        run: |
+          $v = (Get-Content VERSION).Trim()
+          Move-Item dist/PocketDesk.exe "PocketDesk-v$v-win64.exe"
+          Write-Host "artifact: PocketDesk-v$v-win64.exe"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pocketdesk-win64
+          path: PocketDesk-*-win64.exe
+          retention-days: 5
+
+  build-android:
+    name: Android (APK)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Build APK
+        env:
+          PD_SKIP_BUMP: '1'
+        run: python mobile/build_apk.py
+
+      - name: Rename artifact
+        run: |
+          v=$(tr -d '[:space:]' < VERSION)
+          mv PocketDesk.apk "PocketDesk-v$v-android.apk"
+          echo "artifact: PocketDesk-v$v-android.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pocketdesk-android
+          path: PocketDesk-*-android.apk
+          retention-days: 5
+
+  release:
+    name: Create GitHub Release
+    needs: [build-pc, build-android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+          path: release-assets
+
+      - name: Create release with changelog
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v=$(tr -d '[:space:]' < VERSION)
+          ls -la release-assets/
+          gh release create "${GITHUB_REF_NAME}" release-assets/* \
+            --title "PocketDesk v$v" \
+            --generate-notes \
+            --latest

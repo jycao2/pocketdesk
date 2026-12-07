@@ -1,0 +1,1333 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#0a0f1c">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="PocketDesk">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<title>PocketDesk · 掌中桌面</title>
+<style>
+:root{
+  --bg:#0a0f1c; --surface:#141c30; --surface2:#1b2540; --line:#283556;
+  --text:#e9f0ff; --muted:#8b9ab8; --accent:#4dd4ff; --accent2:#7c6cff;
+  --good:#4ade80; --bad:#fb7185; --radius:18px;
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;padding:0;height:100%;background:var(--bg);color:var(--text);
+  font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+  overscroll-behavior:none}
+body{position:fixed;top:0;left:0;right:0;bottom:0;overflow:hidden}
+button,input,select{font:inherit;color:inherit}
+button{border:0;background:none;cursor:pointer}
+.app{height:100%;display:flex;flex-direction:column;padding:calc(env(safe-area-inset-top) + 10px) 14px calc(env(safe-area-inset-bottom) + 10px)}
+
+header{display:flex;align-items:center;gap:10px;margin-bottom:12px;flex:0 0 auto}
+.logo{width:36px;height:36px;border-radius:11px;background:linear-gradient(135deg,#16233f,#0d1426);
+  display:grid;place-items:center;border:1px solid var(--line);flex:0 0 auto}
+.logo svg{width:22px;height:22px}
+.brand{flex:1;min-width:0}
+.brand h1{font-size:16px;margin:0;font-weight:700;letter-spacing:.3px}
+.brand p{font-size:10px;margin:2px 0 0;color:var(--muted);letter-spacing:.5px}
+.status{display:flex;align-items:center;gap:6px;padding:6px 10px;border-radius:999px;
+  background:var(--surface);border:1px solid var(--line);font-size:11px;white-space:nowrap}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--bad);box-shadow:0 0 8px var(--bad)}
+.status.on .dot{background:var(--good);box-shadow:0 0 8px var(--good)}
+.status.wait .dot{background:#fbbf24;box-shadow:0 0 8px #fbbf24}
+.icon-btn{width:36px;height:36px;border-radius:11px;background:var(--surface);border:1px solid var(--line);
+  display:grid;place-items:center;flex:0 0 auto}
+.icon-btn svg{width:17px;height:17px;stroke:var(--text)}
+.icon-btn.danger{color:var(--bad)}
+.icon-btn:active{transform:scale(.94)}
+
+.tabs{display:flex;gap:5px;background:var(--surface);border:1px solid var(--line);border-radius:14px;
+  padding:4px;margin-bottom:12px;flex:0 0 auto}
+.tab{flex:1;padding:9px 2px;border-radius:10px;font-size:12px;font-weight:600;color:var(--muted);
+  display:flex;align-items:center;justify-content:center;gap:5px;transition:.18s}
+.tab svg{width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.8}
+.tab.active{color:#fff;background:linear-gradient(135deg,rgba(77,212,255,.22),rgba(124,108,255,.22));
+  box-shadow:inset 0 0 0 1px rgba(109,196,255,.3)}
+.tab:active{transform:scale(.97)}
+
+main{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;padding-bottom:4px}
+section{display:none;animation:in .22s ease}
+section.active{display:block}
+@keyframes in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+.card{background:linear-gradient(160deg,var(--surface),#111829);border:1px solid var(--line);
+  border-radius:var(--radius);padding:14px;margin-bottom:12px}
+.card h2{font-size:12px;margin:0 0 10px;color:var(--muted);font-weight:600;letter-spacing:.6px}
+.hint{font-size:11px;color:var(--muted);line-height:1.6;margin:8px 2px 0}
+
+/* 触控板 */
+.pad-wrap{position:relative}
+#pad{height:min(42vh,330px);min-height:230px;border-radius:16px;touch-action:none;position:relative;
+  background:
+    radial-gradient(circle at 50% 45%,rgba(77,212,255,.10),transparent 58%),
+    repeating-linear-gradient(0deg,transparent 0 27px,rgba(120,160,220,.055) 27px 28px),
+    repeating-linear-gradient(90deg,transparent 0 27px,rgba(120,160,220,.055) 27px 28px),
+    #0d1425;
+  border:1px solid #2a3a61;overflow:hidden;user-select:none}
+#pad::after{content:"";position:absolute;left:50%;top:50%;width:34px;height:34px;margin:-17px 0 0 -17px;
+  border:1px solid rgba(120,190,255,.28);border-radius:50%;pointer-events:none}
+#pad::before{content:"";position:absolute;left:50%;top:50%;width:5px;height:5px;margin:-2.5px 0 0 -2.5px;
+  background:rgba(120,190,255,.5);border-radius:50%;pointer-events:none}
+#pad.pressed{border-color:var(--accent);box-shadow:inset 0 0 30px rgba(77,212,255,.12)}
+#scrollStrip{position:absolute;right:6px;top:12px;bottom:12px;width:26px;border-radius:13px;
+  background:rgba(124,108,255,.13);border:1px solid rgba(124,108,255,.3);touch-action:none;
+  display:flex;align-items:center;justify-content:center;color:#a99cff;font-size:9px;writing-mode:vertical-rl;letter-spacing:2px}
+.btn-row{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:10px}
+.btn{padding:12px 4px;border-radius:13px;background:var(--surface2);border:1px solid var(--line);
+  text-align:center;font-size:12px;font-weight:600;transition:.12s;min-height:46px}
+.btn:active{transform:scale(.95);background:#263457;border-color:var(--accent)}
+.btn.primary{background:linear-gradient(135deg,rgba(77,212,255,.22),rgba(124,108,255,.2));border-color:#3b6a95}
+
+/* 键盘 */
+.composer{display:flex;flex-direction:column;gap:8px}
+#textInput{width:100%;min-height:72px;resize:none;border-radius:12px;background:#0d1425;
+  border:1px solid var(--line);padding:11px;font-size:14px;line-height:1.5;outline:none;
+  color:#eaf1ff;-webkit-text-fill-color:#eaf1ff}
+#textInput::placeholder,#textInput::-webkit-input-placeholder{color:#5b6c8f;-webkit-text-fill-color:#5b6c8f}
+#textInput:focus{border-color:var(--accent)}
+.send-row{display:flex;gap:8px}
+.send-row .btn{flex:1}
+.keygrid{display:grid;grid-template-columns:repeat(5,1fr);gap:7px}
+.key{padding:10px 2px;min-height:42px;border-radius:11px;background:var(--surface2);border:1px solid var(--line);
+  font-size:12px;font-weight:600;text-align:center;transition:.12s}
+.key.wide{grid-column:span 2}
+.key:active{transform:scale(.94);background:#263457}
+.key.mod.on{background:linear-gradient(135deg,#4dd4ff,#7c6cff);color:#07101e;border-color:transparent}
+.card-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
+.card-head h2{margin:0}
+.card-head .btn{min-height:34px;padding:6px 12px;font-size:11px}
+
+/* 方向遥控 */
+.dpad{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;max-width:260px;margin:0 auto}
+.dpad .key{min-height:52px;font-size:15px;display:flex;align-items:center;justify-content:center}
+.dpad .key.ok{background:linear-gradient(135deg,#4dd4ff,#7c6cff);color:#07101e;border-color:transparent;font-weight:700}
+.dpad span{display:block}
+.pad-note{font-size:11px;color:var(--accent);min-height:16px;margin-top:8px;text-align:center}
+
+/* 快捷操作 */
+.action-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:9px}
+.act{padding:13px 5px;border-radius:14px;background:var(--surface2);border:1px solid var(--line);
+  display:flex;flex-direction:column;align-items:center;gap:7px;font-size:11px;transition:.12s}
+.act svg{width:20px;height:20px;stroke:var(--accent);fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.act img.pico{width:24px;height:24px;object-fit:contain;border-radius:5px}
+.act:active{transform:scale(.94);border-color:var(--accent);background:#243354}
+.act.is-stop{color:var(--bad)}
+.act.is-stop svg{stroke:var(--bad)}
+
+/* 屏幕 */
+.screen-tools{display:flex;gap:10px;align-items:center;margin-bottom:10px}
+.screen-tools .btn{flex:1;min-width:88px;height:40px;min-height:40px;padding:0 14px;font-size:12px;
+  display:flex;align-items:center;justify-content:center;gap:6px}
+.screen-tools .toggle{flex:0 0 auto;height:40px;display:flex;align-items:center;gap:8px;
+  background:rgba(120,150,210,.07);border:1px solid var(--line);border-radius:12px;
+  padding:0 14px;font-size:12px;color:var(--text)}
+/* 自定义下拉（清晰度）：深色圆角菜单，与应用风格一致 */
+.dd{position:relative;flex:1;min-width:88px}
+.dd .btn{width:100%;height:40px;justify-content:space-between}
+.dd-arrow{width:10px;height:6px;fill:none;stroke:var(--muted);stroke-width:1.6;
+  stroke-linecap:round;stroke-linejoin:round;flex:0 0 auto}
+.dd-menu{display:none;position:absolute;top:calc(100% + 6px);left:0;right:0;z-index:40;
+  background:#101a2e;border:1px solid #2f4066;border-radius:14px;padding:6px;
+  box-shadow:0 14px 40px rgba(0,0,0,.55)}
+.dd-menu.open{display:block}
+.dd-item{padding:11px 14px;border-radius:9px;font-size:12.5px;color:var(--text);cursor:pointer}
+.dd-item:active{background:rgba(120,150,210,.1)}
+.dd-item.act{color:var(--accent);font-weight:700;
+  background:linear-gradient(135deg,rgba(77,212,255,.14),rgba(124,108,255,.12))}
+#screenBox{position:relative;border-radius:16px;overflow:hidden;background:#050912;border:1px solid #2a3a61;
+  min-height:160px;display:grid;place-items:center;touch-action:none;
+  box-shadow:0 6px 22px rgba(0,0,0,.35)}
+#screenBox.tappable::after{content:"";position:absolute;inset:0;border-radius:16px;
+  background:linear-gradient(180deg,rgba(77,212,255,.06),rgba(124,108,255,.10));
+  opacity:0;transition:.2s;pointer-events:none}
+#screenBox.tappable:active::after{opacity:1}
+#screenImg{display:block;width:100%;height:auto;touch-action:none;transform-origin:center center;
+  -webkit-user-select:none;user-select:none;-webkit-user-drag:none}
+#screenImg.zoomed{cursor:grab}
+#screenEmpty{color:var(--muted);font-size:12px;text-align:center;padding:36px 12px;line-height:1.7}
+.screen-meta{display:flex;justify-content:space-between;font-size:11px;color:var(--muted);margin-top:8px}
+.screen-hint{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--muted);margin-top:8px;line-height:1.6}
+.screen-hint svg{width:13px;height:13px;stroke:var(--accent);fill:none;stroke-width:1.8;flex:0 0 auto}
+
+/* 远程屏幕全屏（横向） */
+#screenBox.fs{position:fixed;left:0;top:0;width:100vw;height:100vh;max-width:100vw;
+  border:0;border-radius:0;background:#000;z-index:50;display:flex;align-items:center;justify-content:center}
+/* 完整显示电脑屏幕（含任务栏）：contain 保留全画面，比例不同时留黑边，不再裁切 */
+#screenBox.fs #screenImg{width:100vw;height:100vh;object-fit:contain}
+#screenBox.fs #screenEmpty{padding:24px;color:#8b9ab8}
+/* 全屏 HUD：右上角悬浮；收起时显示实时帧率，点开展开工具条，4 秒无操作自动收起 */
+.fs-hud{display:none;position:absolute;top:calc(env(safe-area-inset-top) + 10px);right:10px;z-index:3;
+  flex-direction:column;align-items:flex-end;gap:8px}
+#screenBox.fs .fs-hud{display:flex}
+.fs-hud .btn{min-height:36px;padding:8px 13px;font-size:11px}
+#fsFps{min-width:64px;background:rgba(10,15,28,.85);border:1px solid var(--line);color:var(--accent);
+  font-variant-numeric:tabular-nums;box-shadow:0 8px 26px rgba(0,0,0,.45)}
+.fs-bar{display:none;gap:8px;align-items:center;background:rgba(10,15,28,.88);
+  border:1px solid var(--line);border-radius:14px;padding:8px 10px;backdrop-filter:blur(10px);
+  box-shadow:0 12px 40px rgba(0,0,0,.5);white-space:nowrap}
+.fs-hud.open .fs-bar{display:flex}
+.fs-hud.open #fsFps{display:none}
+.fs-bar .btn.act{background:linear-gradient(135deg,rgba(77,212,255,.22),rgba(124,108,255,.2));border-color:#3b6a95}
+#zoomBadge{display:none;position:absolute;left:12px;top:calc(env(safe-area-inset-top) + 12px);
+  background:rgba(10,15,28,.85);border:1px solid var(--line);border-radius:10px;
+  padding:5px 9px;font-size:11px;color:var(--accent);font-variant-numeric:tabular-nums;z-index:2}
+#zoomBadge.show{display:block}
+
+/* 文件传输 */
+.upload-zone{display:block;border:1.5px dashed #2f4066;border-radius:18px;padding:30px 18px;
+  text-align:center;cursor:pointer;transition:.15s;
+  background:linear-gradient(160deg,rgba(77,212,255,.06),rgba(124,108,255,.05))}
+.upload-zone:active{border-color:var(--accent);background:rgba(77,212,255,.1);transform:scale(.985)}
+.uz-icon{width:56px;height:56px;margin:0 auto 12px;border-radius:18px;
+  background:linear-gradient(140deg,rgba(77,212,255,.16),rgba(124,108,255,.14));
+  border:1px solid rgba(77,212,255,.3);display:flex;align-items:center;justify-content:center}
+.uz-icon svg{width:26px;height:26px;stroke:var(--accent);fill:none;stroke-width:1.6}
+.uz-title{font-size:14px;font-weight:700;color:#eaf1ff}
+.uz-sub{font-size:11px;color:var(--muted);margin-top:5px;line-height:1.6}
+.up-item{display:flex;align-items:center;gap:10px;margin-top:10px;padding:12px;
+  background:rgba(120,150,210,.06);border:1px solid rgba(120,150,210,.12);border-radius:14px}
+.up-item .info{flex:1;min-width:0}
+.up-item .name{font-size:12.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.up-item .st{font-size:10px;color:var(--muted);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.up-item .st.ok{color:var(--good)}
+.up-item .st.err{color:var(--bad)}
+.up-bar{height:4px;border-radius:2px;background:#22304e;margin-top:6px;overflow:hidden}
+.up-bar i{display:block;height:100%;width:0;border-radius:2px;
+  background:linear-gradient(90deg,var(--accent),var(--accent2));transition:width .2s}
+.up-item .icon{width:34px;height:34px;border-radius:10px;background:var(--surface2);border:1px solid var(--line);
+  display:grid;place-items:center;flex:0 0 auto}
+.up-item .icon svg{width:16px;height:16px;stroke:var(--accent);fill:none;stroke-width:1.7}
+.toggle{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--muted);cursor:pointer}
+.toggle input{appearance:none;width:34px;height:19px;border-radius:10px;background:#2a3554;position:relative;transition:.2s;flex:0 0 auto}
+.toggle input::after{content:"";position:absolute;top:2px;left:2px;width:15px;height:15px;border-radius:50%;background:#dbe6ff;transition:.2s}
+.toggle input:checked{background:var(--accent)}
+.toggle input:checked::after{transform:translateX(15px);background:#07101e}
+
+/* 设置行 */
+.setting{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 0;font-size:12px}
+.setting + .setting{border-top:1px solid rgba(120,150,210,.1)}
+.setting input[type=range]{width:55%;accent-color:var(--accent)}
+.val{color:var(--accent);font-variant-numeric:tabular-nums}
+
+/* 暂停横幅 */
+#pauseBar{display:none;margin-bottom:10px;padding:10px 12px;border-radius:12px;
+  background:rgba(251,113,133,.12);border:1px solid rgba(251,113,133,.35);
+  font-size:12px;align-items:center;justify-content:space-between;gap:10px}
+#pauseBar.show{display:flex}
+#pauseBar button{padding:6px 12px;border-radius:9px;background:var(--bad);color:#1b0710;font-weight:700;font-size:11px}
+
+/* 配对 / 提示 */
+.overlay{position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(5,9,18,.94);z-index:20;
+  display:flex;align-items:center;justify-content:center;padding:22px;backdrop-filter:blur(8px)}
+.overlay.hidden{display:none}
+#shotOverlay{z-index:40}
+#updOverlay{z-index:50}
+.panel h2{font-size:17px;margin:0 0 6px}
+.panel .upd-sub{font-size:12px;color:var(--muted);margin:0 0 12px}
+#updLog{max-height:170px;overflow:auto;text-align:left;font-size:12px;line-height:1.6;
+  color:#c9d6f0;background:#0d1425;border:1px solid var(--line);border-radius:12px;
+  padding:10px 12px;white-space:pre-wrap;word-break:break-word;margin-bottom:14px}
+.upd-row{display:flex;gap:10px}
+.upd-row .btn{flex:1}
+.upd-row .btn.primary{min-height:46px}
+#shotImg{width:100%;border-radius:12px;border:1px solid var(--line);display:block;background:#050912}
+.shot-row{display:flex;gap:8px;margin-top:14px}
+.shot-row .btn{flex:1}
+#shotHint{font-size:11px;color:var(--muted);margin-top:9px;min-height:14px}
+.panel{width:100%;max-width:360px;background:var(--surface);border:1px solid var(--line);
+  border-radius:22px;padding:26px 22px;text-align:center;box-shadow:0 20px 60px rgba(0,0,0,.5)}
+.panel .mark{width:52px;height:52px;border-radius:16px;background:linear-gradient(135deg,#4dd4ff,#7c6cff);
+  display:grid;place-items:center;margin:0 auto 16px}
+.panel .mark svg{width:28px;height:28px;stroke:#07101e}
+.panel h2{font-size:19px;margin:0 0 8px}
+.panel p{font-size:12px;color:var(--muted);line-height:1.7;margin:0 0 18px}
+#codeInput{width:100%;text-align:center;letter-spacing:10px;font-size:24px;font-weight:700;padding:13px;
+  border-radius:13px;background:#0d1425;border:1px solid var(--line);outline:none}
+#codeInput:focus{border-color:var(--accent)}
+#pairBtn{width:100%;margin-top:12px;padding:14px;border-radius:13px;font-weight:700;font-size:14px;
+  background:linear-gradient(135deg,#4dd4ff,#7c6cff);color:#07101e}
+#pairErr{color:var(--bad);font-size:12px;min-height:18px;margin-top:9px}
+.toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%) translateY(20px);opacity:0;
+  background:#233154;border:1px solid var(--line);padding:10px 16px;border-radius:12px;font-size:12px;
+  z-index:30;pointer-events:none;transition:.25s;max-width:86%;text-align:center}
+.toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+svg.hide{display:none}
+</style>
+</head>
+<body>
+
+<svg class="hide" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="i-cursor" viewBox="0 0 24 24"><path d="M5 3l14 8-6 2-2 6z" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-keyboard" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 13h.01M10 13h.01M14 13h.01M18 13h.01M8 16h8"/></symbol>
+  <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></symbol>
+  <symbol id="i-screen" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M15 3v5h4M12 11v6M9 14h6"/></symbol>
+  <symbol id="i-rotate" viewBox="0 0 24 24"><path d="M4 9a8 8 0 0114.5-3M20 15a8 8 0 01-14.5 3"/><path d="M18.5 2v4h-4M5.5 22v-4h4"/></symbol>
+  <symbol id="i-tap" viewBox="0 0 24 24"><path d="M9 11V6a2 2 0 014 0v5"/><path d="M13 11l3.2-2.3a1.8 1.8 0 012.2 2.8L14 16.5a5 5 0 01-4 2H9a5 5 0 01-5-5V10"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 018 0v3"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 10-2 6M20 5v6h-6"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="M22 2L11 13M22 2l-7 20-4-9-9-4z"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></symbol>
+  <symbol id="i-note" viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6zM15 3v5h4M9 12h7M9 16h7"/></symbol>
+  <symbol id="i-calc" viewBox="0 0 24 24"><rect x="4" y="2" width="16" height="20" rx="2"/><path d="M8 6h8M8 11h2M14 11h2M8 15h2M14 15h2M8 19h2M14 19h2"/></symbol>
+  <symbol id="i-task" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M7 6.5h.01M10 6.5h.01"/></symbol>
+  <symbol id="i-volume" viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9zM17 9a4 4 0 010 6"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4l13 8-13 8z"/></symbol>
+  <symbol id="i-desktop" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4M2 12h20"/></symbol>
+</svg>
+
+<div class="app">
+  <header>
+    <div class="logo"><svg><use href="#i-cursor"/></svg></div>
+    <div class="brand"><h1>PocketDesk</h1><p id="pcName">掌中桌面 · 正在连接</p></div>
+    <div class="status wait" id="status"><span class="dot"></span><span id="statusText">连接中</span></div>
+    <button class="icon-btn" id="aboutBtn" title="检查更新"><svg><use href="#i-rotate"/></svg></button>
+    <button class="icon-btn danger" id="panicBtn" title="紧急停止"><svg><use href="#i-lock"/></svg></button>
+  </header>
+
+  <div class="tabs">
+    <button class="tab active" data-tab="pad"><svg><use href="#i-cursor"/></svg>触控</button>
+    <button class="tab" data-tab="keys"><svg><use href="#i-keyboard"/></svg>键盘</button>
+    <button class="tab" data-tab="acts"><svg><use href="#i-bolt"/></svg>快捷</button>
+    <button class="tab" data-tab="files"><svg><use href="#i-file"/></svg>文件</button>
+    <button class="tab" data-tab="screen"><svg><use href="#i-screen"/></svg>屏幕</button>
+  </div>
+
+  <div id="pauseBar"><span>电脑端控制已暂停</span><button id="resumeBtn">恢复控制</button></div>
+
+  <main>
+    <section id="tab-pad" class="active">
+      <div class="card">
+        <h2>触摸板</h2>
+        <div class="pad-wrap">
+          <div id="pad"></div>
+          <div id="scrollStrip">滑动滚动</div>
+        </div>
+        <div class="btn-row">
+          <button class="btn primary" data-mouse="left">左键</button>
+          <button class="btn" data-mouse="right">右键</button>
+          <button class="btn" data-mouse="double">双击</button>
+          <button class="btn" data-mouse="middle">中键</button>
+        </div>
+        <p class="hint">单指滑动移动光标 · 轻点左键 · 双指滑动滚动 · 双指轻点右键 · 长按拖动</p>
+      </div>
+      <div class="card">
+        <h2>指针设置</h2>
+        <div class="setting"><span>指针速度</span><input type="range" id="sens" min="0.4" max="2.5" step="0.1" value="1"><span class="val" id="sensVal">1.0x</span></div>
+      </div>
+    </section>
+
+    <section id="tab-keys">
+      <div class="card">
+        <h2>文字输入（支持中文）</h2>
+        <div class="composer">
+          <textarea id="textInput" placeholder="在这里输入文字，点发送后会出现在电脑上…"></textarea>
+          <div class="send-row">
+            <button class="btn primary" id="sendText">发送文字</button>
+            <button class="btn" id="sendTextEnter">发送并回车</button>
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <h2>按键</h2>
+        <div class="keygrid" id="keygrid"></div>
+        <div class="pad-note" id="modNote">先点 Ctrl/Alt/Shift，再点其他键即可组合</div>
+      </div>
+    </section>
+
+    <section id="tab-acts">
+      <div class="card">
+        <div class="card-head">
+          <h2>常用操作</h2>
+          <button class="btn" id="dpadToggle">显示方向遥控</button>
+        </div>
+        <div class="action-grid" id="actionGrid"></div>
+      </div>
+      <div class="card" id="dpadCard" style="display:none">
+        <h2>方向遥控</h2>
+        <div class="dpad">
+          <span></span><button class="key" data-dk="UP">↑</button><span></span>
+          <button class="key" data-dk="LEFT">←</button><button class="key ok" data-dk="ENTER">OK</button><button class="key" data-dk="RIGHT">→</button>
+          <button class="key" data-dk="ESC">取消</button><button class="key" data-dk="DOWN">↓</button><button class="key" data-dk="TAB">TAB</button>
+        </div>
+        <p class="hint">任务视图 / 弹窗 / 播放器通用：方向键移动焦点，OK 确认，TAB 切换；按「取消」发送 ESC 并收起本面板。点「任务视图」会自动展开。</p>
+      </div>
+      <div class="card">
+        <h2>打开程序</h2>
+        <div class="action-grid" id="openGrid">
+          <button class="act" data-open="notepad"><svg><use href="#i-note"/></svg>记事本</button>
+          <button class="act" data-open="explorer"><svg><use href="#i-folder"/></svg>文件管理</button>
+          <button class="act" data-open="calc"><svg><use href="#i-calc"/></svg>计算器</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-files">
+      <div class="card">
+        <h2>传文件到电脑</h2>
+        <label class="upload-zone" id="uploadZone">
+          <div class="uz-icon"><svg><use href="#i-file"/></svg></div>
+          <div class="uz-title">选择要上传的文件</div>
+          <div class="uz-sub">支持多选 · 上传后保存到电脑的存储位置</div>
+          <input type="file" id="fileInput" multiple style="display:none">
+        </label>
+        <p class="hint" id="saveDirHint">保存位置：电脑默认下载目录</p>
+        <div id="upList"></div>
+      </div>
+    </section>
+
+    <section id="tab-screen">
+      <div class="card">
+        <h2>远程屏幕</h2>
+        <div class="screen-tools">
+          <button class="btn primary" id="refreshScreen">刷新</button>
+          <div class="dd" id="scaleDD">
+            <button class="btn" id="scaleBtn"><span id="scaleLabel">75%</span><svg class="dd-arrow" viewBox="0 0 10 6"><path d="M1 1l4 4 4-4"/></svg></button>
+            <div class="dd-menu" id="scaleMenu">
+              <div class="dd-item" data-v="0.5">50%</div>
+              <div class="dd-item act" data-v="0.75">75%</div>
+              <div class="dd-item" data-v="1">100%</div>
+            </div>
+          </div>
+          <label class="toggle"><input type="checkbox" id="autoRefresh">自动</label>
+        </div>
+        <div id="screenBox">
+          <div id="screenEmpty">点「刷新」查看电脑屏幕<br>轻点画面进入全屏</div>
+          <img id="screenImg" alt="电脑屏幕" style="display:none">
+          <div id="zoomBadge">100%</div>
+          <div class="fs-hud" id="fsHud">
+            <button class="btn" id="fsFps">— fps</button>
+            <div class="fs-bar">
+              <button class="btn act" id="fsExit">退出</button>
+              <button class="btn" id="fsRotate">旋转</button>
+              <button class="btn" id="fsReset">复位</button>
+              <button class="btn" id="fsRes">1080p</button>
+              <button class="btn" id="fsRefresh">刷新</button>
+            </div>
+          </div>
+        </div>
+        <div class="screen-meta"><span id="screenSize">—</span><span id="screenTime">—</span></div>
+        <div class="screen-hint"><svg><use href="#i-tap"/></svg><span>轻点画面进入全屏（自动实时刷新）· 全屏内：轻点=移动/单击 · 双击=打开 · 双指缩放 · 右上角帧率点开可旋转横竖屏</span></div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div class="overlay" id="pairOverlay">
+  <div class="panel">
+    <div class="mark"><svg><use href="#i-lock"/></svg></div>
+    <h2>连接你的电脑</h2>
+    <p>在电脑端窗口查看 6 位配对码<br>手机与电脑需连接同一个 Wi-Fi</p>
+    <input id="codeInput" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="••••••">
+    <button id="pairBtn">连接</button>
+    <div id="pairErr"></div>
+  </div>
+</div>
+
+<div class="overlay hidden" id="updOverlay">
+  <div class="panel" style="text-align:left;max-width:400px">
+    <div class="mark"><svg><use href="#i-rotate"/></svg></div>
+    <h2 style="text-align:center">发现新版本</h2>
+    <p class="upd-sub" style="text-align:center" id="updVer"></p>
+    <div id="updLog"></div>
+    <div class="upd-row">
+      <button class="btn" id="updLater">稍后再说</button>
+      <button class="btn primary" id="updGo">立即更新</button>
+    </div>
+    <div id="updHint" style="font-size:11px;color:var(--muted);margin-top:9px;min-height:14px"></div>
+  </div>
+</div>
+
+<div class="overlay hidden" id="shotOverlay">
+  <div class="panel" style="max-width:94%;padding:18px 16px">
+    <h2 style="font-size:16px">电脑截屏</h2>
+    <img id="shotImg" alt="截屏预览">
+    <div class="shot-row">
+      <button class="btn primary" id="shotSave">保存到手机</button>
+      <button class="btn" id="shotClose">关闭</button>
+    </div>
+    <div id="shotHint"></div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+(function(){
+  'use strict';
+  var $ = function(s){return document.querySelector(s)};
+  var $$ = function(s){return Array.prototype.slice.call(document.querySelectorAll(s))};
+  var savedTab = localStorage.getItem('pocketdesk_tab') || 'pad';
+  if(['pad','keys','acts','files','screen'].indexOf(savedTab)<0) savedTab='pad';
+  var state = {
+    token: localStorage.getItem('pocketdesk_token') || '',
+    ws: null, connected: false, latency: 0, pingTimer: null, reconnectTimer: null,
+    sens: parseFloat(localStorage.getItem('pocketdesk_sens') || '1'),
+    auto: false, tab: savedTab, mods: {}, dragging: false,
+    fs: false, rot: 'landscape', zoom: {scale:1, x:0, y:0}, res: 1080
+  };
+
+  function vibrate(ms){ try{ if(navigator.vibrate) navigator.vibrate(ms||8); }catch(e){} }
+  function toast(msg){
+    var el=$('#toast'); el.textContent=msg; el.classList.add('show');
+    clearTimeout(toast._t); toast._t=setTimeout(function(){el.classList.remove('show')},2200);
+  }
+  function setStatus(mode,text){
+    var el=$('#status'); el.className='status '+mode; $('#statusText').textContent=text;
+  }
+  /* 电脑端「设置 → 自定义打开程序」里配置的程序，动态追加到「打开程序」区 */
+  function renderCustomApps(apps){
+    var grid=$('#openGrid'); if(!grid) return;
+    // 先清掉上次渲染的（保留固定的三个内置按钮）
+    $$('#openGrid [data-custom]').forEach(function(b){ b.parentNode.removeChild(b); });
+    apps.forEach(function(a){
+      var name=String(a.name||'').trim(); if(!name) return;
+      var b=document.createElement('button');
+      b.className='act'; b.setAttribute('data-custom','1');
+      var icon=String(a.icon||'');
+      if(icon.indexOf('data:image/')===0){
+        b.innerHTML='<img class="pico" alt=""><span></span>';
+        b.querySelector('img').src=icon;
+      }else{
+        b.innerHTML='<svg><use href="#i-bolt"/></svg><span></span>';
+      }
+      b.querySelector('span').textContent=name;
+      b.addEventListener('click',function(){
+        if(send({t:'action',name:'custom:'+name})){
+          vibrate(12); toast('正在电脑端打开：'+name);
+        }
+      });
+      grid.appendChild(b);
+    });
+  }
+  function info(){
+    fetch('/api/info').then(function(r){return r.json()}).then(function(d){
+      $('#pcName').textContent = (d.pc||'电脑') + (d.dryRun?' · 测试模式':' · 已就绪');
+      if(d.saveDir) $('#saveDirHint').textContent='保存位置：'+d.saveDir;
+      updatePause(d.inputEnabled);
+      var apps=d.customApps||[];
+      renderCustomApps(apps);
+      // 图标由电脑端后台提取，首次可能未就绪：有缺图标时最多补拉 2 次
+      if(apps.some(function(a){return !a.icon})){
+        info._retry=info._retry||0;
+        if(info._retry<2){
+          info._retry++;
+          setTimeout(function(){ info(); }, 2500);
+        }
+      }else{
+        info._retry=0;
+      }
+    }).catch(function(){});
+  }
+  function updatePause(enabled){
+    $('#pauseBar').classList.toggle('show', !enabled);
+  }
+
+  /* ---------- 通信 ---------- */
+  /* 连接守卫：所有操作入口共用。未真正连上 WS 时提示「未连接」并拒绝操作，
+     带 1.8s 节流，避免触控连续操作时提示刷屏。返回 true 表示已连接可执行。 */
+  var _lastConnToast=0;
+  function needConn(){
+    if(state.connected && state.ws && state.ws.readyState===1) return true;
+    var now=Date.now();
+    if(now-_lastConnToast>1800){ toast('未连接电脑，请稍候再试'); _lastConnToast=now; }
+    return false;
+  }
+  function send(msg){
+    if(!needConn()) return false;
+    try{ state.ws.send(JSON.stringify(msg)); return true; }
+    catch(e){ toast('连接已断开，正在重连…'); return false; }
+  }
+  function connect(){
+    clearTimeout(state.reconnectTimer);
+    var proto = location.protocol==='https:' ? 'wss://' : 'ws://';
+    var ws;
+    try{ ws=new WebSocket(proto+location.host+'/ws?token='+encodeURIComponent(state.token)); }
+    catch(e){ scheduleReconnect(); return; }
+    state.ws=ws;
+    setStatus('wait','连接中');
+    ws.onopen=function(){
+      state.connected=true; setStatus('on','已连接'); info();
+      /* 若刷新前停在屏幕页，连接建立后补一帧/拉流 */
+      if(state.tab==='screen' && img.style.display!=='block') refreshScreen(true);
+      if(state.tab==='screen' && $('#autoRefresh').checked) startStream();
+      clearInterval(state.pingTimer);
+      state.pingTimer=setInterval(function(){ if(ws.readyState===1) send({t:'ping',id:Date.now()}); },3000);
+      /* 连上后静默检查一次更新（每次会话只查一次，有新版本才弹窗） */
+      if(!state.updChecked){ state.updChecked=true; checkUpdate(false); }
+    };
+    ws.onmessage=function(e){
+      var m; try{m=JSON.parse(e.data)}catch(err){return}
+      if(m.t==='pong'){
+        state.latency=Date.now()-m.id;
+        $('#statusText').textContent='已连接 '+state.latency+'ms';
+      }else if(m.t==='error'){ toast(m.message||'操作失败'); }
+    };
+    ws.onclose=function(){
+      state.connected=false;
+      if(state.ws===ws){
+        setStatus('wait','重连中');
+        fetch('/api/check?token='+encodeURIComponent(state.token)).then(function(r){
+          if(!r.ok){ state.token=''; localStorage.removeItem('pocketdesk_token'); showPair(); }
+          else scheduleReconnect();
+        }).catch(function(){ scheduleReconnect(); });
+      }
+    };
+    ws.onerror=function(){};
+  }
+  function scheduleReconnect(){
+    clearTimeout(state.reconnectTimer);
+    state.reconnectTimer=setTimeout(function(){
+      if(state.token) connect();
+    },2500);
+  }
+
+  /* ---------- 配对 ---------- */
+  function nativeTopBar(on){
+    try{ if(window.PocketDeskNative&&window.PocketDeskNative.topBar) window.PocketDeskNative.topBar(on); }catch(e){}
+  }
+  function showPair(){
+    $('#pairOverlay').classList.remove('hidden'); setStatus('wait','待配对');
+    nativeTopBar(false);  // 配对页全屏沉浸，不需要返回/刷新导航栏
+  }
+  function hidePair(){ $('#pairOverlay').classList.add('hidden'); nativeTopBar(true); }
+  function pair(){
+    var code=$('#codeInput').value.replace(/\D/g,'');
+    if(code.length!==6){ $('#pairErr').textContent='请输入 6 位配对码'; return; }
+    $('#pairErr').textContent='';
+    var pb=$('#pairBtn');
+    pb.disabled=true; pb.textContent='等待电脑端确认…';
+    var done=function(){ pb.disabled=false; pb.textContent='连接'; };
+    fetch('/api/pair',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code:code})})
+      .then(function(r){return r.json().then(function(d){return {ok:r.ok,d:d}})})
+      .then(function(res){
+        done();
+        if(!res.ok || !res.d.token){ $('#pairErr').textContent=res.d.error||'配对失败'; return; }
+        state.token=res.d.token; localStorage.setItem('pocketdesk_token',state.token);
+        hidePair(); connect(); toast('配对成功');
+      }).catch(function(){ done(); $('#pairErr').textContent='无法连接电脑，请检查网络'; });
+  }
+  $('#pairBtn').addEventListener('click',pair);
+  $('#codeInput').addEventListener('keydown',function(e){ if(e.key==='Enter') pair(); });
+  $('#codeInput').addEventListener('input',function(){ this.value=this.value.replace(/\D/g,'').slice(0,6); });
+
+  /* ---------- 触控板 ---------- */
+  var pad=$('#pad'), pointers=new Map(), scrollLast=null, twoFinger=null, longTimer=null;
+  var singleTap=null, moved=false, twoTapDone=false;
+  function centroid(){
+    var a=Array.from(pointers.values());
+    return {x:(a[0].x+a[1].x)/2,y:(a[0].y+a[1].y)/2};
+  }
+  pad.addEventListener('pointerdown',function(e){
+    e.preventDefault();
+    try{pad.setPointerCapture(e.pointerId)}catch(err){}
+    pointers.set(e.pointerId,{x:e.clientX,y:e.clientY,sx:e.clientX,sy:e.clientY,t:Date.now(),moved:false});
+    pad.classList.add('pressed');
+    if(pointers.size===1){
+      singleTap=e.pointerId; moved=false; twoTapDone=false;
+      clearTimeout(longTimer);
+      longTimer=setTimeout(function(){
+        if(pointers.size===1 && !moved){
+          state.dragging=true; send({t:'down',button:'left'}); vibrate(18);
+        }
+      },420);
+    }else if(pointers.size===2){
+      clearTimeout(longTimer);
+      if(state.dragging){ send({t:'up',button:'left'}); state.dragging=false; }
+      singleTap=null; twoFinger={t:Date.now(),moved:false};
+      scrollLast=centroid();
+    }
+  });
+  pad.addEventListener('pointermove',function(e){
+    e.preventDefault();
+    var p=pointers.get(e.pointerId); if(!p) return;
+    var dx=e.clientX-p.x, dy=e.clientY-p.y;
+    p.x=e.clientX; p.y=e.clientY;
+    if(Math.abs(e.clientX-p.sx)+Math.abs(e.clientY-p.sy)>8) p.moved=true;
+    if(pointers.size===1){
+      if(p.moved) moved=true;
+      if(moved) send({t:'move',dx:Math.round(dx*state.sens),dy:Math.round(dy*state.sens)});
+    }else if(pointers.size>=2){
+      if(twoFinger && (Math.abs(e.clientX-p.sx)+Math.abs(e.clientY-p.sy)>8)) twoFinger.moved=true;
+      var first=pointers.keys().next().value;
+      if(e.pointerId===first){
+        var c=centroid();
+        if(scrollLast){
+          var d=Math.round(-(c.y-scrollLast.y)*3.2*state.sens);
+          if(d) send({t:'scroll',delta:d});
+        }
+        scrollLast=c;
+      }
+    }
+  });
+  function endPointer(e){
+    var p=pointers.get(e.pointerId); if(!p) return;
+    var wasTwo=pointers.size===2;
+    var dur=Date.now()-p.t;
+    if(wasTwo && twoFinger && !twoFinger.moved && dur<320){
+      send({t:'click',button:'right'}); vibrate(); twoTapDone=true;
+    }else if(pointers.size===1 && !p.moved && dur<300 && singleTap===e.pointerId && !twoTapDone && !state.dragging){
+      send({t:'click',button:'left'}); vibrate();
+    }
+    clearTimeout(longTimer);
+    if(state.dragging){ send({t:'up',button:'left'}); state.dragging=false; }
+    pointers.delete(e.pointerId);
+    if(pointers.size<2){ scrollLast=null; twoFinger=null; }
+    if(pointers.size===0){ pad.classList.remove('pressed'); singleTap=null; }
+  }
+  pad.addEventListener('pointerup',endPointer);
+  pad.addEventListener('pointercancel',endPointer);
+
+  var strip=$('#scrollStrip');
+  strip.addEventListener('pointerdown',function(e){ e.preventDefault(); strip._y=e.clientY; try{strip.setPointerCapture(e.pointerId)}catch(err){} });
+  strip.addEventListener('pointermove',function(e){
+    e.preventDefault(); if(strip._y===undefined) return;
+    var d=Math.round(-(e.clientY-strip._y)*4); strip._y=e.clientY;
+    if(d) send({t:'scroll',delta:d});
+  });
+  function stripEnd(){ strip._y=undefined; }
+  strip.addEventListener('pointerup',stripEnd);
+  strip.addEventListener('pointercancel',stripEnd);
+
+  $$('[data-mouse]').forEach(function(b){
+    b.addEventListener('click',function(){
+      var m=b.getAttribute('data-mouse');
+      var ok = (m==='double') ? send({t:'click',button:'left',count:2}) : send({t:'click',button:m});
+      if(ok) vibrate();
+    });
+  });
+
+  $('#sens').value=state.sens;
+  $('#sensVal').textContent=state.sens.toFixed(1)+'x';
+  $('#sens').addEventListener('input',function(){
+    state.sens=parseFloat(this.value);
+    $('#sensVal').textContent=state.sens.toFixed(1)+'x';
+    localStorage.setItem('pocketdesk_sens',String(state.sens));
+  });
+
+  /* ---------- 键盘 ---------- */
+  var keyRows=[
+    ['ESC','TAB','BACK','DELETE','ENTER'],
+    ['CTRL','ALT','SHIFT','WIN','SPACE'],
+    ['←','↑','↓','→','F5'],
+    ['A','C','V','X','Z'],
+    ['S','Y','1','2','3']
+  ];
+  var modSet={CTRL:1,ALT:1,SHIFT:1,WIN:1};
+  var keyMap={'←':'LEFT','↑':'UP','↓':'DOWN','→':'RIGHT'};
+  var grid=$('#keygrid');
+  keyRows.forEach(function(row){
+    row.forEach(function(k){
+      var b=document.createElement('button');
+      b.className='key'+(modSet[k]?' mod':'');
+      b.textContent=k; b.dataset.key=k;
+      b.addEventListener('click',function(){
+        if(modSet[k]){
+          state.mods[k]=!state.mods[k];
+          b.classList.toggle('on',!!state.mods[k]);
+          updateModNote();
+        }else{
+          var active=Object.keys(state.mods).filter(function(m){return state.mods[m]});
+          var vk=keyMap[k]||k;
+          var ok=send({t:'key',keys:active.concat([vk])});
+          if(ok && active.length){ Object.keys(state.mods).forEach(function(m){state.mods[m]=false});
+            $$('.key.mod').forEach(function(x){x.classList.remove('on')}); updateModNote(); }
+        }
+        vibrate();
+      });
+      grid.appendChild(b);
+    });
+  });
+  function updateModNote(){
+    var active=Object.keys(state.mods).filter(function(m){return state.mods[m]});
+    $('#modNote').textContent=active.length ? ('已选择: '+active.join(' + ')+'  →  点一个键发送组合') : '先点 Ctrl/Alt/Shift，再点其他键即可组合';
+  }
+  function submitText(enter){
+    var v=$('#textInput').value;
+    if(!v){ toast('请先输入文字'); return; }
+    if(!needConn()) return;
+    send({t:'text',s:v});
+    if(enter) send({t:'key',keys:['ENTER']});
+    $('#textInput').value=''; vibrate(15);
+  }
+  $('#sendText').addEventListener('click',function(){submitText(false)});
+  $('#sendTextEnter').addEventListener('click',function(){submitText(true)});
+
+  /* ---------- 快捷操作 ---------- */
+  var acts=[
+    ['lock','锁屏','#i-lock'],['desktop','显示桌面','#i-desktop'],['taskview','任务视图','#i-screen'],
+    ['taskmgr','任务管理器','#i-task'],['alt_tab','切换窗口','#i-bolt'],['screenshot','截屏','#i-screen'],
+    ['mute','静音','#i-volume'],['volup','音量+','#i-volume'],['voldown','音量-','#i-volume'],
+    ['playpause','播放/暂停','#i-play'],['next','下一曲','#i-play'],['prev','上一曲','#i-play']
+  ];
+  var ag=$('#actionGrid');
+  acts.forEach(function(a){
+    var b=document.createElement('button');
+    b.className='act'; b.innerHTML='<svg><use href="'+a[2]+'"/></svg><span>'+a[1]+'</span>';
+    b.addEventListener('click',function(){
+      if(a[0]==='screenshot'){ takeScreenshot(); return; }
+      if(!send({t:'action',name:a[0]})) return;
+      vibrate(12);
+      if(a[0]==='taskview' && dpadCard.style.display==='none'){
+        setDpad(true); toast('已打开方向遥控：选窗口后按 OK');
+      }
+    });
+    ag.appendChild(b);
+  });
+  $$('[data-open]').forEach(function(b){
+    b.addEventListener('click',function(){ if(send({t:'action',name:b.getAttribute('data-open')})) vibrate(12); });
+  });
+
+  /* 截屏：向电脑要一张当前画面，预览后可保存到手机相册 */
+  var shotData='';
+  function takeScreenshot(){
+    if(!needConn()) return;
+    toast('正在截取电脑屏幕…');
+    fetch('/api/screen?token='+encodeURIComponent(state.token)+'&scale=1&_='+Date.now())
+      .then(function(r){ if(!r.ok) throw new Error('fail'); return r.blob(); })
+      .then(function(blob){
+        var fr=new FileReader();
+        fr.onload=function(){
+          shotData=fr.result;
+          $('#shotImg').src=shotData;
+          $('#shotHint').textContent='';
+          $('#shotOverlay').classList.remove('hidden');
+        };
+        fr.readAsDataURL(blob);
+      })
+      .catch(function(){ toast('截屏失败，请确认已连接'); });
+  }
+  $('#shotClose').addEventListener('click',function(){ $('#shotOverlay').classList.add('hidden'); });
+  $('#shotSave').addEventListener('click',function(){
+    if(!shotData){ return; }
+    var a=document.createElement('a');
+    a.href=shotData;
+    a.download='PocketDesk_'+new Date().toISOString().replace(/[-:T]/g,'').slice(0,14)+'.jpg';
+    document.body.appendChild(a); a.click(); a.remove();
+    $('#shotHint').textContent='已请求保存，请到手机相册「Pictures/PocketDesk」查看';
+    vibrate(16);
+  });
+
+  /* 方向遥控：默认隐藏，手动开关 / 任务视图自动展开 / 取消键收起 */
+  var dpadCard=$('#dpadCard'), dpadToggle=$('#dpadToggle');
+  function setDpad(on){
+    dpadCard.style.display=on?'block':'none';
+    dpadToggle.textContent=on?'收起方向遥控':'显示方向遥控';
+    if(on) dpadCard.scrollIntoView({behavior:'smooth',block:'nearest'});
+  }
+  dpadToggle.addEventListener('click',function(){
+    setDpad(dpadCard.style.display==='none'); vibrate();
+  });
+  $$('[data-dk]').forEach(function(b){
+    b.addEventListener('click',function(){
+      var dk=b.getAttribute('data-dk');
+      if(!send({t:'key',keys:[dk]})) return;
+      vibrate();
+      if(dk==='ESC') setDpad(false);  // 取消=收起面板
+    });
+  });
+  $('#panicBtn').addEventListener('click',function(){
+    if(send({t:'stop'})){ updatePause(false); toast('已紧急停止电脑端控制'); }
+  });
+  $('#resumeBtn').addEventListener('click',function(){
+    if(!needConn()) return;
+    fetch('/api/resume?token='+encodeURIComponent(state.token),{method:'POST'})
+      .then(function(){updatePause(true);toast('控制已恢复')});
+  });
+
+  /* ---------- 屏幕 ---------- */
+  var img=$('#screenImg'), empty=$('#screenEmpty'), box=$('#screenBox');
+  /* 全屏按分辨率档位取整屏高度；非全屏沿用清晰度 scale */
+  function scaleParam(){
+    return (state.fs && state.res) ? '&height='+state.res : '&scale='+state.scale;
+  }
+  function refreshScreen(quiet){
+    /* 屏幕页自动拉流：未连接时静默跳过，不弹提示（启动恢复 tab 时还没连上属正常） */
+    if(!(state.connected && state.ws && state.ws.readyState===1)){
+      if(!quiet) needConn();
+      return;
+    }
+    var url='/api/screen?token='+encodeURIComponent(state.token)+scaleParam()+'&_='+Date.now();
+    fetch(url).then(function(r){
+      if(!r.ok) throw new Error('未授权');
+      $('#screenSize').textContent=r.headers.get('X-Screen-Size')||'';
+      return r.blob();
+    }).then(function(blob){
+      if(img._url) URL.revokeObjectURL(img._url);
+      img._url=URL.createObjectURL(blob); img.src=img._url;
+      img.style.display='block'; empty.style.display='none';
+      box.classList.add('tappable');
+      $('#screenTime').textContent=new Date().toLocaleTimeString('zh-CN',{hour12:false});
+    }).catch(function(e){ toast('截图失败: '+e.message); });
+  }
+
+  /* 实时流式刷新：连续取帧，全屏约 8-10fps、缩略图约 3fps */
+  var streaming=false, streamFrames=0, streamT0=0;
+  function streamUrl(){
+    var q = state.fs ? 58 : (state.scale==='1' ? 65 : 58);
+    return '/api/screen?token='+encodeURIComponent(state.token)
+      +scaleParam()+'&quality='+q+'&_='+Date.now();
+  }
+  function streamLoop(){
+    if(!streaming) return;
+    fetch(streamUrl()).then(function(r){
+      if(!r.ok) throw new Error('未授权');
+      return r.blob();
+    }).then(function(blob){
+      if(!streaming) return;
+      if(img._url) URL.revokeObjectURL(img._url);
+      img._url=URL.createObjectURL(blob); img.src=img._url;
+      img.style.display='block'; empty.style.display='none';
+      box.classList.add('tappable');
+      streamFrames++;
+      var now=Date.now();
+      if(now-streamT0>=1000){
+        var fps=Math.round(streamFrames*1000/(now-streamT0));
+        $('#screenTime').textContent=new Date().toLocaleTimeString('zh-CN',{hour12:false})
+          +' · '+fps+'fps';
+        $('#fsFps').textContent=fps+' fps';
+        streamFrames=0; streamT0=now;
+      }
+    }).catch(function(e){
+      if(streaming) $('#screenTime').textContent='流式中断，重试中…';
+    }).then(function(){
+      if(streaming) setTimeout(streamLoop, state.fs ? 110 : 350);
+    });
+  }
+  function startStream(){
+    if(streaming || !(state.connected && state.ws && state.ws.readyState===1)) return;
+    streaming=true; streamFrames=0; streamT0=Date.now();
+    streamLoop();
+  }
+  function stopStream(){
+    streaming=false;
+  }
+  $('#refreshScreen').addEventListener('click',function(){ stopStream(); refreshScreen(); });
+  $('#fsRefresh').addEventListener('click',refreshScreen);
+  /* 清晰度自定义下拉 */
+  state.scale='0.75';
+  $('#scaleBtn').addEventListener('click',function(e){
+    e.stopPropagation();
+    $('#scaleMenu').classList.toggle('open');
+  });
+  document.addEventListener('click',function(){ $('#scaleMenu').classList.remove('open'); });
+  $$('#scaleMenu .dd-item').forEach(function(it){
+    it.addEventListener('click',function(e){
+      e.stopPropagation();
+      $$('#scaleMenu .dd-item').forEach(function(x){x.classList.remove('act')});
+      it.classList.add('act');
+      state.scale=it.dataset.v;
+      $('#scaleLabel').textContent=Math.round(parseFloat(state.scale)*100)+'%';
+      $('#scaleMenu').classList.remove('open');
+      stopStream(); refreshScreen();
+    });
+  });
+  $('#autoRefresh').addEventListener('change',function(){
+    if(this.checked){
+      startStream();
+      toast('实时刷新已开启');
+    }else if(!state.fs){
+      stopStream();
+    }
+  });
+
+  /* 缩放与平移：以图片中心为 transform 原点，坐标映射仍按视觉矩形换算 */
+  var zPointers=new Map(), pinch=null, pan=null, suppressClick=false;
+  var lastTap=0, lastX=0, lastY=0;
+  function applyZoom(){
+    var z=state.zoom;
+    img.style.transform='translate('+z.x.toFixed(1)+'px,'+z.y.toFixed(1)+'px) scale('+z.scale.toFixed(3)+')';
+    img.classList.toggle('zoomed',z.scale>1.001);
+    var badge=$('#zoomBadge');
+    badge.textContent=Math.round(z.scale*100)+'%';
+    badge.classList.toggle('show',z.scale>1.001 || state.fs);
+  }
+  function clampPan(){
+    var z=state.zoom;
+    if(z.scale<=1.001){ z.x=0; z.y=0; return; }
+    var r=img.getBoundingClientRect();
+    var w=r.width/z.scale, h=r.height/z.scale;
+    var mx=Math.max(0,w*(z.scale-1)/2), my=Math.max(0,h*(z.scale-1)/2);
+    z.x=Math.max(-mx,Math.min(mx,z.x));
+    z.y=Math.max(-my,Math.min(my,z.y));
+  }
+  function resetZoom(){
+    state.zoom={scale:1,x:0,y:0}; pinch=null; pan=null; applyZoom();
+  }
+  function imgCenter(){
+    var r=img.getBoundingClientRect();
+    return {x:r.left+r.width/2-state.zoom.x, y:r.top+r.height/2-state.zoom.y};
+  }
+  function pointerValues(){ return Array.from(zPointers.values()); }
+  function pinchDist(){
+    var a=pointerValues();
+    return a.length<2 ? 1 : Math.hypot(a[0].x-a[1].x,a[0].y-a[1].y);
+  }
+  function pinchMid(){
+    var a=pointerValues();
+    return a.length<2 ? {x:a[0].x,y:a[0].y}
+      : {x:(a[0].x+a[1].x)/2,y:(a[0].y+a[1].y)/2};
+  }
+  function suppressTap(){ suppressClick=true; clearTimeout(suppressTap._t);
+    suppressTap._t=setTimeout(function(){suppressClick=false},400); }
+  img.addEventListener('pointerdown',function(e){
+    if(img.style.display!=='block') return;
+    e.preventDefault();
+    try{img.setPointerCapture(e.pointerId)}catch(err){}
+    zPointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+    if(zPointers.size===1){
+      pan={x0:e.clientX,y0:e.clientY,tx:state.zoom.x,ty:state.zoom.y,moved:false}; pinch=null;
+    }else if(zPointers.size===2){
+      pan=null;
+      pinch={d:Math.max(1,pinchDist()),s:state.zoom.scale,mid:pinchMid(),
+             c:imgCenter(),x:state.zoom.x,y:state.zoom.y};
+      suppressTap();
+    }
+  });
+  img.addEventListener('pointermove',function(e){
+    var p=zPointers.get(e.pointerId); if(!p) return;
+    e.preventDefault();
+    p.x=e.clientX; p.y=e.clientY;
+    if(zPointers.size===1 && pan){
+      if(Math.abs(e.clientX-pan.x0)+Math.abs(e.clientY-pan.y0)>3) pan.moved=true;
+      if(state.zoom.scale>1.001){
+        state.zoom.x=pan.tx+(e.clientX-pan.x0);
+        state.zoom.y=pan.ty+(e.clientY-pan.y0);
+        clampPan(); applyZoom();
+      }
+    }else if(zPointers.size>=2 && pinch){
+      var ns=Math.max(1,Math.min(4,pinch.s*pinchDist()/pinch.d));
+      var ratio=ns/pinch.s, m=pinchMid();
+      state.zoom.scale=ns;
+      state.zoom.x=(m.x-pinch.c.x)-((pinch.mid.x-pinch.c.x)-pinch.x)*ratio;
+      state.zoom.y=(m.y-pinch.c.y)-((pinch.mid.y-pinch.c.y)-pinch.y)*ratio;
+      clampPan(); applyZoom(); suppressTap();
+    }
+  });
+  function endZoomPointer(e){
+    if(!zPointers.has(e.pointerId)) return;
+    var wasGesture=!!pinch || !!(pan&&pan.moved);
+    zPointers.delete(e.pointerId);
+    if(zPointers.size<2) pinch=null;
+    if(zPointers.size===1){
+      var q=pointerValues()[0];
+      pan={x0:q.x,y0:q.y,tx:state.zoom.x,ty:state.zoom.y,moved:false};
+    }else{ pan=null; }
+    if(wasGesture) suppressTap();
+  }
+  img.addEventListener('pointerup',endZoomPointer);
+  img.addEventListener('pointercancel',endZoomPointer);
+  img.addEventListener('click',function(e){
+    if(suppressClick) return;
+    /* 缩略图状态：轻点画面直接进入横向全屏 */
+    if(!state.fs){
+      if(img.style.display==='block') enterFull();
+      return;
+    }
+    var r=img.getBoundingClientRect();
+    var nx, ny;
+    if(state.fs){
+      /* 全屏 object-fit:contain：完整显示电脑屏幕，换算两侧/上下留白偏移 */
+      var natW=img.naturalWidth||1, natH=img.naturalHeight||1;
+      var s=Math.min(r.width/natW, r.height/natH);
+      var dispW=natW*s, dispH=natH*s;
+      var padX=(r.width-dispW)/2, padY=(r.height-dispH)/2;
+      var px=e.clientX-r.left-padX, py=e.clientY-r.top-padY;
+      if(px<0||px>dispW||py<0||py>dispH) return;  // 点在黑边上不发送坐标
+      /* 归一化到 0~1：服务端 move_abs 期望比例，不是像素。
+         曾误写 px/s（原始像素值），被 nx>1 判断全部过滤导致全屏点击失效。 */
+      nx=px/dispW; ny=py/dispH;
+    }else{
+      nx=(e.clientX-r.left)/r.width;
+      ny=(e.clientY-r.top)/r.height;
+    }
+    if(nx<0||nx>1||ny<0||ny>1) return;
+    var now=Date.now();
+    if(now-lastTap<340 && Math.abs(e.clientX-lastX)<28 && Math.abs(e.clientY-lastY)<28){
+      send({t:'click',button:'left'}); lastTap=0;
+    }else{
+      send({t:'move_abs',x:nx,y:ny});
+    }
+    lastTap=now; lastX=e.clientX; lastY=e.clientY; vibrate();
+  });
+
+  /* 全屏：点击缩略图进入横向全屏，通知原生隐藏状态栏/导航栏并锁横屏 */
+  function nativeFull(on){
+    try{ if(window.PocketDeskNative && PocketDeskNative.fullscreen) PocketDeskNative.fullscreen(on); }catch(err){}
+  }
+  function nativeOrient(mode){
+    try{ if(window.PocketDeskNative && PocketDeskNative.orientation) PocketDeskNative.orientation(mode); }catch(err){}
+  }
+  function lockOrient(mode){
+    nativeOrient(mode);
+    try{ if(screen.orientation && screen.orientation.lock){
+      screen.orientation.lock(mode==='landscape'?'landscape':'portrait').catch(function(){});
+    } }catch(e){}
+  }
+  var fsHome = box.parentNode, fsNext = box.nextSibling;
+  /* 用像素显式设置全屏尺寸：Android WebView 旋转后 100vw/100vh 常常不刷新，
+     HUD 和画面会错位；resize/orientationchange 时重新量一次 */
+  function sizeFullscreen(){
+    if(!state.fs) return;
+    var w=window.innerWidth, h=window.innerHeight;
+    box.style.width=w+'px'; box.style.height=h+'px';
+    img.style.width=w+'px'; img.style.height=h+'px';
+  }
+  window.addEventListener('resize',function(){
+    if(!state.fs) return;
+    sizeFullscreen(); applyZoom();
+  });
+  window.addEventListener('orientationchange',function(){
+    if(!state.fs) return;
+    setTimeout(function(){ sizeFullscreen(); applyZoom(); hudOpen(false); },300);
+  });
+  function enterFull(){
+    state.fs=true; state.rot='landscape';
+    // 挂到 body 直下：脱离带动画/变换的祖先，避免老内核把 fixed 当 absolute（左右留空隙的根因）
+    document.body.appendChild(box);
+    box.classList.add('fs'); box.classList.remove('tappable');
+    sizeFullscreen();
+    hudOpen(false);
+    $('#fsFps').textContent='— fps';
+    nativeFull(true); lockOrient('landscape'); applyZoom();
+    startStream();
+    if(img.style.display!=='block') refreshScreen();
+  }
+  function exitFull(){
+    state.fs=false; box.classList.remove('fs'); box.classList.add('tappable');
+    // 清掉全屏时写入的像素尺寸，恢复缩略图布局
+    box.style.width=''; box.style.height='';
+    img.style.width=''; img.style.height='';
+    // 放回原位置
+    if(box.parentNode!==fsHome) fsHome.insertBefore(box, fsNext);
+    nativeFull(false);
+    // 强制恢复竖屏（锁横屏后 unlock 在部分机型不生效）
+    nativeOrient('portrait');
+    try{ if(screen.orientation && screen.orientation.unlock) screen.orientation.unlock(); }catch(e){}
+    resetZoom();
+    if(!$('#autoRefresh').checked || state.tab!=='screen') stopStream();
+  }
+  /* 全屏 HUD：默认收起只显示帧率，点开展开工具条，4 秒无操作自动收起 */
+  var hudTimer=null;
+  function hudOpen(open){
+    $('#fsHud').classList.toggle('open',open);
+    if(hudTimer){clearTimeout(hudTimer);hudTimer=null}
+    if(open) hudTimer=setTimeout(function(){ $('#fsHud').classList.remove('open'); },4000);
+  }
+  $('#fsFps').addEventListener('click',function(){ hudOpen(true); vibrate(); });
+  $('#fsExit').addEventListener('click',exitFull);
+  $('#fsRotate').addEventListener('click',function(){
+    state.rot = state.rot==='landscape' ? 'portrait' : 'landscape';
+    lockOrient(state.rot);
+    toast(state.rot==='landscape'?'已横屏显示':'已竖屏显示'); vibrate();
+    // 旋转动画结束后重新量视口，避免 HUD/画面沿用旧尺寸错位
+    setTimeout(function(){ sizeFullscreen(); applyZoom(); },350);
+    hudOpen(true);
+  });
+  $('#fsReset').addEventListener('click',function(){ resetZoom(); hudOpen(true); });
+  /* 全屏分辨率档位：480p → 720p → 1080p → 2K 循环，切换后立即重取一帧 */
+  var RES_STEPS=[480,720,1080,1440];
+  function resName(v){ return v===1440 ? '2K' : v+'p'; }
+  function resLabel(){ $('#fsRes').textContent=resName(state.res); }
+  $('#fsRes').addEventListener('click',function(){
+    var i=RES_STEPS.indexOf(state.res);
+    state.res=RES_STEPS[(i+1)%RES_STEPS.length];
+    resLabel();
+    toast('分辨率 '+resName(state.res)); vibrate();
+    refreshScreen(); hudOpen(true);
+  });
+  $('#fsRefresh').addEventListener('click',function(){ refreshScreen(); hudOpen(true); });
+  window.pocketDeskBack=function(){ if(state.fs){exitFull();return true} return false; };
+
+  /* ---------- 文件传输 ---------- */
+  var upSeq=0;
+  function humanSize(n){
+    if(n>=1073741824) return (n/1073741824).toFixed(1)+' GB';
+    if(n>=1048576) return (n/1048576).toFixed(1)+' MB';
+    if(n>=1024) return (n/1024).toFixed(0)+' KB';
+    return n+' B';
+  }
+  /* 上传前先在电脑端确认（接收时确认模式会弹窗；自动接收直接放行） */
+  function askThenUpload(files){
+    $('#upList').innerHTML='';   /* 新一批上传开始，清掉上一批记录 */
+    var total=0;
+    files.forEach(function(f){ total+=f.size||0 });
+    /* 等待电脑确认的提示卡片，确认后替换为上传列表 */
+    var pend=document.createElement('div');
+    pend.className='up-item';
+    pend.innerHTML='<div class="icon"><svg><use href="#i-file"/></svg></div>'
+      +'<div class="info"><div class="name">'+files.length+' 个文件 · '+humanSize(total)+'</div>'
+      +'<div class="st">等待电脑端确认…（请在电脑上查看弹窗）</div></div>';
+    var pst=pend.querySelector('.st');
+    $('#upList').insertBefore(pend, $('#upList').firstChild);
+    var xhr=new XMLHttpRequest();
+    xhr.open('POST','/api/upload-ask?token='+encodeURIComponent(state.token));
+    xhr.onload=function(){
+      var ok=false; try{ ok=!!JSON.parse(xhr.responseText).ok }catch(e){}
+      if(xhr.status===200 && ok){
+        pend.remove();
+        files.forEach(uploadFile);
+        toast('电脑已确认，开始上传 '+files.length+' 个文件 · '+humanSize(total));
+      }else{
+        pst.textContent='✕ 电脑端已拒绝本次文件传输'; pst.classList.add('err');
+        setTimeout(function(){ pend.remove(); }, 3000);
+      }
+    };
+    xhr.onerror=function(){
+      pst.textContent='✕ 无法连接电脑，请检查服务是否运行'; pst.classList.add('err');
+      setTimeout(function(){ pend.remove(); }, 3000);
+    };
+    xhr.send(JSON.stringify({count:files.length,total:total,names:files.map(function(f){return f.name})}));
+  }
+  function uploadFile(f){
+    var item=document.createElement('div');
+    item.className='up-item';
+    item.innerHTML='<div class="icon"><svg><use href="#i-file"/></svg></div>'
+      +'<div class="info"><div class="name"></div><div class="st">等待上传…</div>'
+      +'<div class="up-bar"><i></i></div></div>';
+    item.querySelector('.name').textContent=f.name;
+    var st=item.querySelector('.st'), bar=item.querySelector('.up-bar i');
+    $('#upList').insertBefore(item, $('#upList').firstChild);
+    var xhr=new XMLHttpRequest();
+    xhr.open('POST','/api/upload?token='+encodeURIComponent(state.token));
+    xhr.setRequestHeader('X-Filename', encodeURIComponent(f.name));
+    xhr.upload.onprogress=function(e){
+      if(e.lengthComputable){
+        var pc=Math.round(e.loaded/e.total*100);
+        bar.style.width=pc+'%';
+        st.textContent='上传中 '+pc+'% · '+humanSize(e.loaded)+'/'+humanSize(e.total);
+      }
+    };
+    xhr.onload=function(){
+      if(xhr.status===200){
+        var d={}; try{ d=JSON.parse(xhr.responseText) }catch(err){}
+        bar.style.width='100%';
+        st.textContent='✓ 已保存到电脑 '+(d.path||'');
+        st.classList.add('ok');
+        vibrate(14);
+      }else{
+        var msg='上传失败'; try{ msg=JSON.parse(xhr.responseText).error||msg }catch(err){}
+        st.textContent='✕ '+msg; st.classList.add('err');
+        bar.style.width='0';
+      }
+    };
+    xhr.onerror=function(){
+      st.textContent='✕ 网络错误，上传中断'; st.classList.add('err');
+    };
+    st.textContent='上传中 0%';
+    xhr.send(f);
+  }
+  $('#fileInput').addEventListener('change',function(){
+    var files=Array.prototype.slice.call(this.files||[]);
+    if(!files.length) return;
+    askThenUpload(files);
+    this.value='';
+  });
+
+  /* ---------- 标签页 ---------- */
+  function activateTab(name){
+    if(state.fs && name!=='screen') exitFull();
+    if(state.tab==='screen' && name!=='screen' && !state.fs) stopStream();
+    /* 离开文件页时清空上传记录，回来不再显示历史 */
+    if(state.tab==='files' && name!=='files') $('#upList').innerHTML='';
+    $$('.tab').forEach(function(x){x.classList.toggle('active', x.dataset.tab===name)});
+    $$('section').forEach(function(x){x.classList.remove('active')});
+    state.tab=name;
+    $('#tab-'+name).classList.add('active');
+    try{ localStorage.setItem('pocketdesk_tab',name); }catch(e){}
+    if(name==='screen' && img.style.display!=='block') refreshScreen(true);
+    if(name==='screen' && $('#autoRefresh').checked) startStream();
+  }
+  $$('.tab').forEach(function(t){
+    t.addEventListener('click',function(){ activateTab(t.dataset.tab); });
+  });
+  /* 刷新后恢复刷新前的标签页（localStorage 持久化） */
+  activateTab(state.tab);
+
+  /* ---------- 应用内更新 ---------- */
+  var updRelease=null;
+  function nativeVersion(){
+    try{
+      if(window.PocketDeskNative && PocketDeskNative.getAppVersion){
+        var v=PocketDeskNative.getAppVersion();
+        if(v) return String(v);
+      }
+    }catch(e){}
+    return null;
+  }
+  function verCmp(a,b){
+    var pa=String(a).split('.'), pb=String(b).split('.');
+    for(var i=0;i<3;i++){
+      var x=parseInt(pa[i]||'0',10)||0, y=parseInt(pb[i]||'0',10)||0;
+      if(x!==y) return x-y;
+    }
+    return 0;
+  }
+  function checkUpdate(manual){
+    var cur=nativeVersion();
+    if(!cur){
+      if(manual) toast('请在 PocketDesk App 内检查更新');
+      return;
+    }
+    if(manual) toast('正在检查更新…');
+    fetch('/api/update/check?token='+encodeURIComponent(state.token))
+      .then(function(r){ return r.json(); })
+      .then(function(d){
+        if(!d.ok || !d.release){
+          if(manual) toast(d.error || '检查更新失败');
+          return;
+        }
+        var rel=d.release;
+        if(verCmp(cur, rel.version)>=0){
+          if(manual) toast('已是最新版本 v'+cur);
+          return;
+        }
+        if(!rel.apk){
+          if(manual) toast('该版本暂无 APK 更新包，可到 GitHub Releases 查看');
+          return;
+        }
+        updRelease=rel;
+        $('#updVer').innerHTML='当前 v'+cur+' → <b style="color:var(--good)">v'+rel.version+'</b>';
+        $('#updLog').textContent=rel.notes || '本次更新暂无说明。';
+        $('#updHint').textContent='';
+        $('#updGo').textContent='立即更新';
+        $('#updOverlay').classList.remove('hidden');
+      })
+      .catch(function(){
+        if(manual) toast('检查更新失败：连不上电脑或网络不可用');
+      });
+  }
+  $('#aboutBtn').addEventListener('click',function(){ checkUpdate(true); });
+  $('#updLater').addEventListener('click',function(){ $('#updOverlay').classList.add('hidden'); });
+  $('#updGo').addEventListener('click',function(){
+    if(!updRelease || !updRelease.apk) return;
+    var url='/api/update/download?token='+encodeURIComponent(state.token)
+      +'&asset='+encodeURIComponent(updRelease.apk.url);
+    var ok=false;
+    try{ ok=PocketDeskNative.installUpdate(url); }catch(e){ ok=false; }
+    $('#updOverlay').classList.add('hidden');
+    if(ok) toast('开始下载更新，可在通知栏查看进度，完成后将提示安装');
+    else toast('下载任务创建失败，请稍后重试');
+  });
+
+  /* ---------- 启动 ---------- */
+  info();
+  if(!state.token){ showPair(); }
+  else{
+    fetch('/api/check?token='+encodeURIComponent(state.token)).then(function(r){
+      if(!r.ok) throw new Error('expired');
+      hidePair(); connect();
+    }).catch(function(){
+      state.token=''; localStorage.removeItem('pocketdesk_token'); showPair();
+    });
+  }
+})();
+</script>
+</body>
+</html>

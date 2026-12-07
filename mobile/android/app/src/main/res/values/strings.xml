@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PocketDesk</string>
+    <string name="connect">连接电脑</string>
+    <string name="discover">自动发现电脑</string>
+    <string name="address_hint">例如 http://192.168.1.10:8788</string>
+    <string name="back">返回</string>
+    <string name="refresh">刷新</string>
+</resources>

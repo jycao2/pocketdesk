@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<title>扫码连接</title>
+<script src="jsqr.js"></script>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;padding:0;height:100%;background:#050912;overflow:hidden;
+  font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",system-ui,sans-serif}
+#v{display:none}  /* 视频只作解码源；部分 WebView 会在未开播的视频层上画灰色「播放」占位图，故预览改用 canvas 自绘 */
+#pv{position:fixed;left:0;top:0;width:100%;height:100%;object-fit:cover;background:#050912;
+  opacity:0;transition:opacity .25s}
+#pv.on{opacity:1}
+.mask{position:fixed;inset:0;pointer-events:none}
+.box{position:absolute;left:50%;top:44%;width:72vw;max-width:300px;aspect-ratio:1;
+  transform:translate(-50%,-50%);border-radius:20px;box-shadow:0 0 0 200vmax rgba(5,9,18,.55)}
+.box i{position:absolute;width:30px;height:30px;border:3px solid #54d6ff}
+.box i:nth-child(1){left:-2px;top:-2px;border-right:0;border-bottom:0;border-radius:20px 0 0 0}
+.box i:nth-child(2){right:-2px;top:-2px;border-left:0;border-bottom:0;border-radius:0 20px 0 0}
+.box i:nth-child(3){left:-2px;bottom:-2px;border-right:0;border-top:0;border-radius:0 0 0 20px}
+.box i:nth-child(4){right:-2px;bottom:-2px;border-left:0;border-top:0;border-radius:0 0 20px 0}
+.beam{position:absolute;left:8%;right:8%;height:2px;background:linear-gradient(90deg,transparent,#54d6ff,transparent);
+  top:44%;animation:sweep 2.2s ease-in-out infinite alternate}
+@keyframes sweep{from{transform:translateY(-110px)}to{transform:translateY(110px)}}
+.tip{position:fixed;left:0;right:0;top:calc(44% + 44vw + 24px);text-align:center;
+  color:#a9bbda;font-size:13px;line-height:1.6;padding:0 30px}
+.tip b{color:#eaf1ff}
+#cancel{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom) + 28px);transform:translateX(-50%);
+  min-width:160px;height:46px;border-radius:14px;border:1px solid #2b3a5c;background:rgba(255,255,255,.12);
+  color:#fff;font-size:15px;font-weight:700}
+#err{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  gap:14px;background:#050912;color:#a9bbda;font-size:14px;line-height:1.7;text-align:center;padding:30px}
+#err[hidden]{display:none}
+#err b{color:#fb7185;font-size:16px}
+</style>
+</head>
+<body>
+<video id="v" autoplay playsinline muted></video>
+<canvas id="pv"></canvas>
+<div class="mask">
+  <div class="box"><i></i><i></i><i></i><i></i></div>
+  <div class="beam"></div>
+</div>
+<div class="tip">对准电脑端「手机访问地址」卡片里的<b>二维码</b><br>识别后自动填入地址并连接</div>
+<button id="cancel">取消</button>
+<div id="err" hidden><b>无法打开摄像头</b><span>请检查是否授予 PocketDesk 相机权限，<br>或改用手动粘贴地址连接。</span></div>
+<script>
+var v = document.getElementById('v');
+/* App 里桥对象注册为 PocketDeskNative；保留 Android 兼容别名 */
+var Bridge = window.PocketDeskNative || window.Android || null;
+var done = false;
+var stream = null;
+var lastTime = -1, stallCount = 0;
+
+function stopCam(){
+  try{ if(stream){ stream.getTracks().forEach(function(t){ t.stop(); }); } }catch(e){}
+  try{ v.srcObject = null; }catch(e){}
+}
+
+function finish(text){
+  if(done) return; done = true;
+  stopCam();
+  if(Bridge && Bridge.scanResult) Bridge.scanResult(text);
+}
+
+function attach(s){
+  stream = s;
+  v.srcObject = s;
+  var p = v.play();
+  if(p && p.catch) p.catch(function(){ setTimeout(function(){ try{ v.play(); }catch(e){} }, 300); });
+  lastTime = -1; stallCount = 0;
+}
+
+/* 首帧到手才显示画面：避免部分 WebView 用灰色「播放」占位图顶满屏 */
+var pv = document.getElementById('pv');
+var pctx = pv.getContext('2d');
+
+function acquire(){
+  if(done) return;
+  navigator.mediaDevices.getUserMedia({
+    video:{facingMode:'environment', width:{ideal:1280}, height:{ideal:720}}, audio:false
+  }).then(attach).catch(function(){
+    document.getElementById('err').hidden = false;
+  });
+}
+
+/* 解码用小画布，避免全分辨率逐帧解码拖垮 WebView */
+var c = document.createElement('canvas');
+var ctx = c.getContext('2d', {willReadFrequently:true});
+var tick = 0;
+
+function drawPreview(vw, vh){
+  /* 预览独立 720px 级画布，object-fit:cover 裁切铺满 */
+  var ps = Math.min(1, 720 / Math.max(vw, vh));
+  var w = Math.round(vw * ps), h = Math.round(vh * ps);
+  if(pv.width !== w || pv.height !== h){ pv.width = w; pv.height = h; }
+  try{
+    pctx.drawImage(v, 0, 0, w, h);
+    if(!pv.classList.contains('on')) pv.classList.add('on');
+  }catch(e){}
+}
+
+function loop(){
+  if(done) return;
+  /* 看门狗：video.currentTime 停滞约 2 秒视为预览冻结，自动重启摄像头 */
+  tick++;
+  if(v.readyState >= 2){
+    if(v.currentTime === lastTime){
+      if(++stallCount >= 60){
+        stopCam(); acquire();
+        return;
+      }
+    }else{
+      stallCount = 0;
+    }
+    lastTime = v.currentTime;
+    var vw = v.videoWidth, vh = v.videoHeight;
+    if(vw){
+      drawPreview(vw, vh);
+      if(tick % 2 === 0){              // 半帧率解码
+        var scale = Math.min(1, 480 / Math.max(vw, vh));
+        c.width = Math.round(vw * scale);
+        c.height = Math.round(vh * scale);
+        try{
+          ctx.drawImage(v, 0, 0, c.width, c.height);
+          var d = ctx.getImageData(0, 0, c.width, c.height);
+          var r = jsQR(d.data, c.width, c.height, {inversionAttempts:'dontInvert'});
+          if(r && r.data && r.data.trim()) { finish(r.data.trim()); return; }
+        }catch(e){}
+      }
+    }
+  }
+  requestAnimationFrame(loop);
+}
+
+acquire();
+loop();
+
+document.getElementById('cancel').addEventListener('click', function(){
+  done = true; stopCam();
+  if(Bridge && Bridge.closeScanner) Bridge.closeScanner();
+});
+window.pocketDeskBack = function(){ done = true; stopCam();
+  if(Bridge && Bridge.closeScanner) Bridge.closeScanner(); return true; };
+</script>
+</body>
+</html>

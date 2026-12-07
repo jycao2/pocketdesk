@@ -1,0 +1,35 @@
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# ---- 构建产物 ----
+build/
+dist/
+*.apk
+*.spec.bak
+
+# ---- Android / Gradle ----
+.gradle/
+mobile/android/.gradle/
+mobile/android/build/
+mobile/android/app/build/
+mobile/android/local.properties
+mobile/android/captures/
+*.jks
+*.keystore
+keystore.properties
+
+# ---- 用户本地数据 / 运行时产物 ----
+*.log
+.pocketdesk/
+
+# ---- IDE / 系统 ----
+.idea/
+.vscode/
+*.swp
+Thumbs.db
+.DS_Store
+.playwright-cli/
