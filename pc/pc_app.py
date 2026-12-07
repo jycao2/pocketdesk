@@ -24,6 +24,9 @@ from qt import *  # noqa: F401,F403,E402 — PySide6（Win10+ 主包）/ PySide2
 from server import main as srv  # noqa: E402
 
 CONFIG_PATH = Path.home() / ".pocketdesk" / "gui.json"
+# 安装版（Inno Setup 安装，exe 同目录有 installed.flag）才有应用内热更新；
+# 免安装版只提供「检查更新 → 打开发布页手动下载」，不做自替换。
+IS_INSTALLED = (Path(sys.executable).resolve().parent / "installed.flag").exists()
 ABOUT_TEXT = (
     f"<b>PocketDesk · 掌中桌面 v{srv.APP_VERSION}</b><br>"
     "支持局域网与公网双模式：局域网与电脑连同一 Wi-Fi 自动发现；"
@@ -855,24 +858,68 @@ class UpdateDownloadWorker(QThread):
 
 
 def _update_bat_text(cur: Path, new_exe: str, pid: int, img: str) -> str:
-    """自更新 bat 文本（独立成函数便于离线测试）。"""
+    """自更新 bat 文本（独立成函数便于离线测试）。
+
+    流程：清掉 PyInstaller 注入的 _PYI_* 环境变量 → 按 PID/映像名强杀 →
+    循环等文件解锁后替换 → 启动并校验存活 → 失败自动回滚旧版本 → 清理。
+    全程写 %TEMP%\\pocketdesk_update.log，便于排障。
+    """
     return (
         "@echo off\r\n"
-        f"taskkill /f /pid {pid} >nul 2>&1\r\n"
-        f'taskkill /f /im "{img}" >nul 2>&1\r\n'
+        'set SYS=%SystemRoot%\\System32\r\n'
+        'set LOG="%TEMP%\\pocketdesk_update.log"\r\n'
+        "echo [%date% %time%] === update start === >> %LOG%\r\n"
+        'set "_PYI_APPLICATION_HOME_DIR="\r\n'
+        'set "_PYI_PARENT_PROCESS_LEVEL="\r\n'
+        'set "_PYI_ARCHIVE_FILE="\r\n'
+        f'"%SYS%\\taskkill.exe" /f /pid {pid} >> %LOG% 2>&1\r\n'
+        f'"%SYS%\\taskkill.exe" /f /im "{img}" >> %LOG% 2>&1\r\n'
         "set /a N=0\r\n"
         ":wait\r\n"
         "set /a N+=1\r\n"
-        "if %N% GTR 60 goto restart\r\n"
-        f'move /y "{cur}" "{cur}.old" >nul 2>&1\r\n'
-        f'move /y "{new_exe}" "{cur}" >nul 2>&1\r\n'
+        "if %N% GTR 60 goto launch\r\n"
+        f'move /y "{cur}" "{cur}.old" >> %LOG% 2>&1\r\n'
+        f'move /y "{new_exe}" "{cur}" >> %LOG% 2>&1\r\n'
         f'if exist "{new_exe}" (\r\n'
-        "  ping -n 2 127.0.0.1 >nul\r\n"
+        '  "%SYS%\\ping.exe" -n 2 127.0.0.1 >nul\r\n'
         "  goto wait\r\n"
         ")\r\n"
-        ":restart\r\n"
+        ":launch\r\n"
+        '"%SYS%\\ping.exe" -n 3 127.0.0.1 >nul\r\n'
+        "set /a T=0\r\n"
+        ":try\r\n"
+        "set /a T+=1\r\n"
+        "echo [%date% %time%] start attempt %T% >> %LOG%\r\n"
         f'start "" "{cur}"\r\n'
+        '"%SYS%\\ping.exe" -n 8 127.0.0.1 >nul\r\n'
+        f'"%SYS%\\tasklist.exe" /v /fi "imagename eq {img}" /nh 2>nul | "%SYS%\\findstr.exe" /i /c:"Error" >nul\r\n'
+        "if not errorlevel 1 goto badstart\r\n"
+        f'"%SYS%\\tasklist.exe" /fi "imagename eq {img}" /nh 2>nul | "%SYS%\\findstr.exe" /i /c:"{img}" >nul\r\n'
+        "if not errorlevel 1 goto ok\r\n"
+        ":badstart\r\n"
+        f'"%SYS%\\taskkill.exe" /f /im "{img}" >nul 2>&1\r\n'
+        '"%SYS%\\ping.exe" -n 3 127.0.0.1 >nul\r\n'
+        "if %T% LSS 3 goto try\r\n"
+        "echo [%date% %time%] new build failed, rolling back >> %LOG%\r\n"
+        f'if not exist "{cur}.old" goto cleanup\r\n'
+        f'move /y "{cur}" "{cur}.bad" >nul 2>&1\r\n'
+        f'move /y "{cur}.old" "{cur}" >nul 2>&1\r\n'
+        f'start "" "{cur}"\r\n'
+        "goto cleanup\r\n"
+        ":ok\r\n"
+        "echo [%date% %time%] update ok >> %LOG%\r\n"
+        ":cleanup\r\n"
+        '"%SYS%\\ping.exe" -n 4 127.0.0.1 >nul\r\n'
+        "set /a C=0\r\n"
+        ":clean\r\n"
         f'del /f /q "{cur}.old" >nul 2>&1\r\n'
+        f'del /f /q "{cur}.bad" >nul 2>&1\r\n'
+        f'if not exist "{cur}.bad" goto selfdel\r\n'
+        "set /a C+=1\r\n"
+        "if %C% GTR 10 goto selfdel\r\n"
+        '"%SYS%\\ping.exe" -n 3 127.0.0.1 >nul\r\n'
+        "goto clean\r\n"
+        ":selfdel\r\n"
         'del /f /q "%~f0" >nul 2>&1\r\n'
     )
 
@@ -888,18 +935,22 @@ def _spawn_updater_bat(new_exe: str) -> None:
     bat = Path(tempfile.gettempdir()) / "pocketdesk_update.bat"
     bat.write_text(_update_bat_text(cur, str(new_exe), os.getpid(), cur.name),
                    encoding="gbk", errors="replace")
+    # 剔除 PyInstaller onefile 注入的 _PYI_* 变量：新实例若继承旧实例的解压目录指针，
+    # 可能在旧目录被清理后加载 python3xx.dll 失败（Failed to load Python DLL）。
+    env = {k: v for k, v in os.environ.items() if not k.startswith("_PYI")}
     subprocess.Popen(["cmd", "/c", str(bat)],
                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                     stderr=subprocess.DEVNULL)
+                     stderr=subprocess.DEVNULL, env=env)
 
 
 class UpdateDialog(RoundDialog):
-    """应用内更新弹窗：展示当前→新版本与更新日志，支持下载进度与自动替换重启。"""
+    """应用内更新弹窗：安装版下载并自动替换重启；免安装版只引导去发布页手动下载。"""
 
-    def __init__(self, parent: QWidget, cur_ver: str, rel: dict) -> None:
+    def __init__(self, parent: QWidget, cur_ver: str, rel: dict, portable: bool = False) -> None:
         super().__init__(parent, width=460)
         self.rel = rel
+        self.portable = portable
         self._worker: UpdateDownloadWorker | None = None
         self._tmp_file: Path | None = None
 
@@ -929,14 +980,16 @@ class UpdateDialog(RoundDialog):
         self.progress.setObjectName("updateBar")
         self.progress.setVisible(False)
         v.addWidget(self.progress)
-        self.status = self._text("", "#8b9ab8")
+        self.status = self._text(
+            "免安装版不做自动替换，请点「去下载」到发布页手动下载新版 exe 覆盖"
+            if portable else "", "#8b9ab8")
         v.addWidget(self.status)
 
         btns = QHBoxLayout()
-        self.install_btn = QPushButton("立即更新")
+        self.install_btn = QPushButton("去下载" if portable else "立即更新")
         self.install_btn.setObjectName("primary")
         self.install_btn.setCursor(Qt.PointingHandCursor)
-        self.install_btn.clicked.connect(self._start_download)
+        self.install_btn.clicked.connect(self._primary_action)
         later = QPushButton("稍后再说")
         later.setObjectName("ghost")
         later.setCursor(Qt.PointingHandCursor)
@@ -959,6 +1012,14 @@ class UpdateDialog(RoundDialog):
         lab = QLabel(t)
         lab.setStyleSheet(f"color:{color};font-size:12px;")
         return lab
+
+    def _primary_action(self) -> None:
+        """免安装版：打开浏览器到发布页；安装版：进入下载替换流程。"""
+        if self.portable:
+            webbrowser.open(self.rel["html_url"])
+            self.reject()
+            return
+        self._start_download()
 
     def _start_download(self) -> None:
         asset = self.rel.get("pc_asset")
@@ -1506,8 +1567,9 @@ class MainWindow(QMainWindow):
         self.timer.start(700)
         self.apply_mode_texts()
         self.refresh()
-        # 启动后静默检查一次更新（只在新版本时弹窗，失败不打扰）
-        QTimer.singleShot(4000, lambda: self.check_update(manual=False))
+        # 启动后静默检查一次更新（仅安装版；免安装版不主动打扰）
+        if IS_INSTALLED:
+            QTimer.singleShot(4000, lambda: self.check_update(manual=False))
 
     # ---------- 应用内更新 ----------
     def check_update(self, manual: bool) -> None:
@@ -1528,7 +1590,7 @@ class MainWindow(QMainWindow):
                 if manual:
                     Toast(self, f"已是最新版本 v{srv.APP_VERSION}", "#4ade80")
                 return
-            UpdateDialog(self, srv.APP_VERSION, rel).exec()
+            UpdateDialog(self, srv.APP_VERSION, rel, portable=not IS_INSTALLED).exec()
 
         self._upd_worker = UpdateCheckWorker()
         self._upd_worker.result.connect(on_done)
@@ -2088,7 +2150,9 @@ class MainWindow(QMainWindow):
 
         _, h = self._setting_row(
             cl, "软件更新",
-            f"当前 v{srv.APP_VERSION}。启动时自动检查新版本，更新日志会展示在弹窗中，更新包来自 GitHub Releases")
+            f"当前 v{srv.APP_VERSION}。"
+            + ("启动时自动检查新版本，确认后自动下载并替换重启（安装版）" if IS_INSTALLED
+               else "免安装版：检查到新版本后会跳转发布页手动下载覆盖"))
         up = FlatButton("检查更新")
         up.setObjectName("ghost")
         up.setCursor(Qt.PointingHandCursor)

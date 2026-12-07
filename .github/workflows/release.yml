@@ -1,10 +1,11 @@
 name: Release
 
-# 推送 v* 标签触发发布：共 4 个包
-#   - PocketDesk-vX-win64.exe    Windows 10/11 64 位（Python 3.12 + PySide6/Qt6）
-#   - PocketDesk-vX-win7-64.exe  Windows 7/8/8.1 64 位（Python 3.8 + PySide2/Qt5）
-#   - PocketDesk-vX-win7-32.exe  Windows 7/8/8.1 32 位（Python 3.8 x86 + PySide2/Qt5）
-#   - PocketDesk-vX-android.apk  Android 5.0+（minSdk 21）
+# 推送 v* 标签触发发布：共 5 个包
+#   - PocketDesk-vX-win64.exe         Windows 10/11 64 位免安装版（Python 3.12 + PySide6/Qt6）
+#   - PocketDesk-vX-win64-setup.exe   Windows 10/11 64 位安装版（Inno Setup，支持应用内热更新）
+#   - PocketDesk-vX-win7-64.exe       Windows 7/8/8.1 64 位免安装版（Python 3.8 + PySide2/Qt5）
+#   - PocketDesk-vX-win7-32.exe       Windows 7/8/8.1 32 位免安装版（Python 3.8 x86 + PySide2/Qt5）
+#   - PocketDesk-vX-android.apk       Android 5.0+（minSdk 21）
 on:
   push:
     tags:
@@ -64,13 +65,28 @@ jobs:
         shell: pwsh
         run: |
           $v = (Get-Content VERSION).Trim()
-          Move-Item dist/PocketDesk.exe "PocketDesk-v$v-win64.exe"
+          Copy-Item dist/PocketDesk.exe "PocketDesk-v$v-win64.exe"
           Write-Host "artifact: PocketDesk-v$v-win64.exe"
+
+      # 安装包：Inno Setup 编译，安装后同目录带 installed.flag → 启用应用内热更新
+      - name: Build installer (Inno Setup)
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          $v = (Get-Content VERSION).Trim()
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { $iscc = "$env:ProgramFiles\Inno Setup 6\ISCC.exe" }
+          & $iscc "/DMyAppVersion=$v" "pc\installer.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed: $LASTEXITCODE" }
+          Move-Item "dist\PocketDesk-v$v-win64-setup.exe" .
+          Write-Host "artifact: PocketDesk-v$v-win64-setup.exe"
 
       - uses: actions/upload-artifact@v4
         with:
           name: pocketdesk-win64
-          path: PocketDesk-*-win64.exe
+          path: |
+            PocketDesk-*-win64.exe
+            PocketDesk-*-win64-setup.exe
           retention-days: 5
 
   # Win7/8 兼容包（64 位）：Python 3.8 是最后支持 Win7 的版本，

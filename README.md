@@ -31,22 +31,24 @@
 - **文件传输**：手机向电脑上传文件，可设置接收确认或自动接收
 - **安全**：6 位配对码 + 随机令牌鉴权，错误尝试限流；同一设备重复连接自动去重；手机端和电脑端都能紧急停止；电脑端可查看在线设备并强制断开
 - **局域网自动发现**：UDP 广播发现电脑，无需手动输入地址（也可扫码/手动添加）
-- **应用内更新**：电脑端与手机 App 都支持检查更新并展示更新日志，一键下载升级；更新源为 GitHub Releases
+- **应用内更新**：安装版电脑端与手机 App 都支持检查更新并展示更新日志，一键下载升级；免安装版引导到发布页手动下载；更新源为 GitHub Releases
 
 ## 下载安装
 
-到 [Releases](https://github.com/jycao2/pocketdesk/releases) 下载对应安装包（每次发布 4 个包，版本号一致）：
+到 [Releases](https://github.com/jycao2/pocketdesk/releases) 下载对应安装包（每次发布 5 个包，版本号一致）：
 
-| 包 | 文件 | 系统要求 |
-|---|---|---|
-| 电脑端（推荐） | `PocketDesk-v*.*.*-win64.exe` | Windows 10 / 11 64 位 |
-| 电脑端 Win7 64 位 | `PocketDesk-v*.*.*-win7-64.exe` | Windows 7 / 8 / 8.1 64 位 |
-| 电脑端 Win7 32 位 | `PocketDesk-v*.*.*-win7-32.exe` | Windows 7 / 8 / 8.1 32 位（也兼容 64 位系统） |
-| 手机端 | `PocketDesk-v*.*.*-android.apk` | Android 5.0+，安装时允许「未知来源」即可 |
+| 包 | 文件 | 系统要求 | 说明 |
+|---|---|---|---|
+| 电脑端安装版（推荐） | `PocketDesk-v*.*.*-win64-setup.exe` | Windows 10 / 11 64 位 | 安装到用户目录，带桌面快捷方式与卸载项，**支持应用内自动更新** |
+| 电脑端免安装版 | `PocketDesk-v*.*.*-win64.exe` | Windows 10 / 11 64 位 | 单文件绿色版，双击即用；**不自动替换**，更新时跳转发布页手动下载 |
+| 电脑端 Win7 64 位 | `PocketDesk-v*.*.*-win7-64.exe` | Windows 7 / 8 / 8.1 64 位 | 免安装版 |
+| 电脑端 Win7 32 位 | `PocketDesk-v*.*.*-win7-32.exe` | Windows 7 / 8 / 8.1 32 位（也兼容 64 位系统） | 免安装版 |
+| 手机端 | `PocketDesk-v*.*.*-android.apk` | Android 5.0+ | 安装时允许「未知来源」即可 |
 
-> Win7/8 包基于 Qt 5（PySide2）构建；Win10 及以上请优先使用 `win64` 包（Qt 6，性能与渲染更好）。应用内更新会自动根据系统版本挑选对应安装包。
+> Win7/8 包基于 Qt 5（PySide2）构建；Win10 及以上请优先使用 `win64` 包（Qt 6，性能与渲染更好）。
+> 「应用内自动更新」只在**安装版**可用：安装版启动时自动检查新版本，确认后自动下载并替换重启；免安装版为避免自替换受中文路径/杀软干扰，只提供「检查更新 → 打开发布页」手动下载。
 
-**更新方式**：电脑端启动时自动检查新版本（设置页也可手动「检查更新」），弹窗内直接展示更新日志，确认后自动下载并替换重启；手机 App 连接电脑后自动检查，更新弹窗确认后经电脑代理下载 APK 并提示安装（手机无需访问 GitHub）。
+**更新方式**：**安装版**电脑端启动时自动检查新版本（设置页也可手动「检查更新」），弹窗内直接展示更新日志，确认后自动下载并替换重启；**免安装版**检查到新版本后跳转发布页手动下载覆盖（不自替换，避免中文路径/杀软干扰）。手机 App 连接电脑后自动检查，更新弹窗确认后经电脑代理下载 APK 并提示安装（手机无需访问 GitHub）。
 
 ## 工作原理
 
@@ -80,6 +82,13 @@ pip install PySide2==5.15.2.1 qrcode pillow pyinstaller==5.13.2
 py -3.8 pc/build_pc.py      # 同一脚本，产出 Win7 可用的 exe
 ```
 
+安装包（Win10/11）需要先打好 `dist/PocketDesk.exe`，再用 [Inno Setup 6](https://jrsoftware.org/isinfo.php) 编译：
+
+```bat
+"C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DMyAppVersion=1.0.36 pc\installer.iss
+:: 产出 dist\PocketDesk-v1.0.36-win64-setup.exe
+```
+
 Android 端需要 Android SDK / Gradle：
 
 ```bash
@@ -104,6 +113,8 @@ pocketdesk/
 │   ├── pc_app.py              GUI（卡片式界面，PySide6/PySide2 双兼容）
 │   ├── qt.py                  Qt 绑定兼容层（PySide6 优先，回退 PySide2 支持 Win7）
 │   ├── build_pc.py            PyInstaller 打包脚本（VERSION 自动递增）
+│   ├── installer.iss          Inno Setup 安装包脚本（安装版带 installed.flag 启用热更新）
+│   ├── installed.flag         安装版标记（仅由安装包写入 exe 同目录）
 │   ├── allow_firewall.bat     防火墙放行脚本（exe 内置资源）
 │   ├── app.ico                软件图标
 │   └── server/
