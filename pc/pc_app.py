@@ -854,22 +854,44 @@ class UpdateDownloadWorker(QThread):
             self.done.emit(False, str(exc))
 
 
-def _spawn_updater_bat(new_exe: str) -> None:
-    """生成并启动自更新批处理：等旧进程退出 → 备份 → 替换 → 重启 → 清理。"""
-    cur = Path(sys.executable).resolve()
-    bat = Path(os.environ.get("TEMP", str(cur.parent))) / "pocketdesk_update.bat"
-    bat.write_text(
+def _update_bat_text(cur: Path, new_exe: str, pid: int, img: str) -> str:
+    """自更新 bat 文本（独立成函数便于离线测试）。"""
+    return (
         "@echo off\r\n"
-        "taskkill /f /im PocketDesk.exe >nul 2>&1\r\n"
-        "timeout /t 2 /nobreak >nul\r\n"
-        f'move /y "{cur}" "{cur}.old" >nul\r\n'
-        f'move /y "{new_exe}" "{cur}" >nul\r\n'
+        f"taskkill /f /pid {pid} >nul 2>&1\r\n"
+        f'taskkill /f /im "{img}" >nul 2>&1\r\n'
+        "set /a N=0\r\n"
+        ":wait\r\n"
+        "set /a N+=1\r\n"
+        "if %N% GTR 60 goto restart\r\n"
+        f'move /y "{cur}" "{cur}.old" >nul 2>&1\r\n'
+        f'move /y "{new_exe}" "{cur}" >nul 2>&1\r\n'
+        f'if exist "{new_exe}" (\r\n'
+        "  ping -n 2 127.0.0.1 >nul\r\n"
+        "  goto wait\r\n"
+        ")\r\n"
+        ":restart\r\n"
         f'start "" "{cur}"\r\n'
         f'del /f /q "{cur}.old" >nul 2>&1\r\n'
-        'del /f /q "%~f0" >nul 2>&1\r\n',
-        encoding="gbk", errors="replace")
+        'del /f /q "%~f0" >nul 2>&1\r\n'
+    )
+
+
+def _spawn_updater_bat(new_exe: str) -> None:
+    """生成并启动自更新批处理：强杀当前进程 → 循环等文件解锁 → 备份 → 替换 → 重启 → 清理。
+
+    不依赖本进程优雅退出：bat 内部按 PID 强杀（对改名过的 exe 也有效）；
+    用重试循环替代 timeout（timeout 在 stdin 被重定向时会立即报错退出），
+    即便 quit() 失败也能完成替换重启。
+    """
+    cur = Path(sys.executable).resolve()
+    bat = Path(tempfile.gettempdir()) / "pocketdesk_update.bat"
+    bat.write_text(_update_bat_text(cur, str(new_exe), os.getpid(), cur.name),
+                   encoding="gbk", errors="replace")
     subprocess.Popen(["cmd", "/c", str(bat)],
-                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL)
 
 
 class UpdateDialog(RoundDialog):
@@ -972,8 +994,10 @@ class UpdateDialog(RoundDialog):
             self.status.setText(f"下载失败：{info[:80]}（可到 GitHub 发布页手动下载）")
             return
         self.status.setText("下载完成，正在重启升级…")
+        self.install_btn.setText("重启升级中…")
         _spawn_updater_bat(str(self._tmp_file))
-        QApplication.instance().quit()
+        # 延迟退出给 bat 落地时间；即便退出失败，bat 也会按 PID 强杀本进程完成替换
+        QTimer.singleShot(600, QApplication.instance().quit)
 
 
 def _app_name_ok(name: str) -> bool:
