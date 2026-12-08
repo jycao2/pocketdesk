@@ -423,7 +423,7 @@ svg.hide{display:none}
   <div class="panel">
     <div class="mark"><svg><use href="#i-lock"/></svg></div>
     <h2>连接你的电脑</h2>
-    <p>在电脑端窗口查看 6 位配对码<br>手机与电脑需连接同一个 Wi-Fi</p>
+    <p id="pairHint">在电脑端窗口查看 6 位配对码<br>手机与电脑需连接同一个 Wi-Fi</p>
     <input id="codeInput" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="••••••">
     <button id="pairBtn">连接</button>
     <div id="pairErr"></div>
@@ -598,7 +598,24 @@ svg.hide{display:none}
   function nativeTopBar(on){
     try{ if(window.PocketDeskNative&&window.PocketDeskNative.topBar) window.PocketDeskNative.topBar(on); }catch(e){}
   }
+  /* 当前连接场景：公网 IPv6 直连 / 局域网 Wi-Fi（按 hostname 是否为 IPv6 字面地址判断） */
+  function pairScene(){
+    var h=location.hostname||'';
+    return (h.charAt(0)==='[' || h.indexOf(':')>=0) ? 'ipv6' : 'lan';
+  }
+  function applyPairHint(){
+    var el=$('#pairHint'); if(!el) return;
+    el.innerHTML = (pairScene()==='ipv6')
+      ? '在电脑端窗口查看 6 位配对码<br>手机与电脑需可互相访问（电脑需具备公网 IPv6）'
+      : '在电脑端窗口查看 6 位配对码<br>手机与电脑需连接同一个 Wi-Fi';
+  }
+  function pairFailText(){
+    return (pairScene()==='ipv6')
+      ? '无法连接电脑，请确认电脑公网 IPv6 可达（防火墙放行 / 端口映射）'
+      : '无法连接电脑，请确认手机与电脑在同一 Wi-Fi';
+  }
   function showPair(){
+    applyPairHint();
     $('#pairOverlay').classList.remove('hidden'); setStatus('wait','待配对');
     nativeTopBar(false);  // 配对页全屏沉浸，不需要返回/刷新导航栏
   }
@@ -610,14 +627,42 @@ svg.hide{display:none}
     var pb=$('#pairBtn');
     pb.disabled=true; pb.textContent='等待电脑端确认…';
     var done=function(){ pb.disabled=false; pb.textContent='连接'; };
+    var finish=function(token){
+      state.token=token; localStorage.setItem('pocketdesk_token',token);
+      hidePair(); connect(); toast('配对成功');
+    };
     fetch('/api/pair',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code:code})})
       .then(function(r){return r.json().then(function(d){return {ok:r.ok,d:d}})})
       .then(function(res){
-        done();
-        if(!res.ok || !res.d.token){ $('#pairErr').textContent=res.d.error||'配对失败'; return; }
-        state.token=res.d.token; localStorage.setItem('pocketdesk_token',state.token);
-        hidePair(); connect(); toast('配对成功');
-      }).catch(function(){ done(); $('#pairErr').textContent='无法连接电脑，请检查网络'; });
+        if(!res.ok){ done(); $('#pairErr').textContent=res.d.error||'配对失败'; return; }
+        // 旧版电脑端：直接返回 token
+        if(res.d.token){ done(); finish(res.d.token); return; }
+        // 新版电脑端：返回 ticket，转轮询，避免长时间挂起连接被移动网络回收
+        if(res.d.ticket){ pollPair(res.d.ticket, done, finish); return; }
+        done(); $('#pairErr').textContent='配对失败';
+      }).catch(function(){ done(); $('#pairErr').textContent=pairFailText(); });
+  }
+  /* 轮询异步配对结果：pending 继续等，approved 拿 token，denied/expired/超时提示 */
+  function pollPair(ticket, done, finish){
+    var start=Date.now(), timer=null;
+    var stop=function(){ if(timer){ clearTimeout(timer); timer=null; } };
+    var tick=function(){
+      fetch('/api/pair/status?ticket='+encodeURIComponent(ticket))
+        .then(function(r){return r.json()})
+        .then(function(d){
+          if(d.state==='approved' && d.token){ stop(); done(); finish(d.token); return; }
+          if(d.state==='denied'){ stop(); done(); $('#pairErr').textContent='电脑端已拒绝本次配对'; return; }
+          if(d.state==='expired'){ stop(); done(); $('#pairErr').textContent='配对请求已过期，请重试'; return; }
+          if(Date.now()-start>95000){ stop(); done(); $('#pairErr').textContent='等待电脑端确认超时，请重试'; return; }
+          timer=setTimeout(tick, 1200);
+        })
+        .catch(function(){
+          // 单次网络抖动不立即判失败，继续轮询直到总超时
+          if(Date.now()-start>95000){ stop(); done(); $('#pairErr').textContent=pairFailText(); return; }
+          timer=setTimeout(tick, 1500);
+        });
+    };
+    tick();
   }
   $('#pairBtn').addEventListener('click',pair);
   $('#codeInput').addEventListener('keydown',function(e){ if(e.key==='Enter') pair(); });

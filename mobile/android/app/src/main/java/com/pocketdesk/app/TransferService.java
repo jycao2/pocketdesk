@@ -1,0 +1,657 @@
+package com.pocketdesk.app;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.ContentValues;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ServiceInfo;
+import android.net.Uri;
+import android.os.Build;
+import android.os.IBinder;
+import android.provider.MediaStore;
+import android.content.SharedPreferences;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.SocketTimeoutException;
+import java.nio.charset.StandardCharsets;
+import java.util.Locale;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/**
+ * 局域网互传：常驻前台服务。
+ * - UDP 8792：响应扫描广播，告知本机设备名与 HTTP 端口；
+ * - TCP 8793：极简 HTTP 服务，处理 /ping、/offer、/status、/upload。
+ * 两台装有同版本 App 的手机连同一 Wi-Fi 即可互发文件，接收方在通知/应用内确认。
+ */
+public class TransferService extends Service {
+
+    static final int DISCOVERY_PORT = 8792;
+    static final int HTTP_PORT = 8793;
+    static final String DISCOVER_MAGIC = "POCKETDESK_TRANSFER_DISCOVER";
+    static final String CHANNEL_ID = "pocketdesk_transfer";
+
+    /** token -> 0 等待确认，1 接收，-1 拒绝；应用内与 HTTP 线程共享。 */
+    private static final ConcurrentHashMap<String, Integer> decisions = new ConcurrentHashMap<>();
+    /** token -> 传输元数据（kind/fn/sz/from），confirm 后 upload 时用。 */
+    private static final ConcurrentHashMap<String, String[]> offers = new ConcurrentHashMap<>();
+    private static final AtomicInteger tokenSeq = new AtomicInteger(1);
+
+    static final String PREFS = "pocketdesk_transfer";
+    static final String KEY_HISTORY = "history";
+
+    /** 接收方点击「接收 / 拒绝」后调用，供 HTTP 轮询线程读取结果。 */
+    static void respond(String token, boolean accept) {
+        if (token != null) decisions.put(token, accept ? 1 : -1);
+    }
+
+    /** 读取接收历史（JSON 数组）：{k:text|file, n:名称, s:大小, t:时间, y:类型, p:路径, c:文本, f:来源}。 */
+    static JSONArray loadHistory(Context ctx) {
+        try {
+            SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            return new JSONArray(sp.getString(KEY_HISTORY, "[]"));
+        } catch (Throwable t) {
+            return new JSONArray();
+        }
+    }
+
+    static void saveHistory(Context ctx, JSONArray arr) {
+        try {
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    .edit().putString(KEY_HISTORY, arr.toString()).apply();
+        } catch (Throwable ignore) { }
+    }
+
+    /** 追加一条接收记录，最多保留 200 条。 */
+    private void addHistory(String kind, String name, String size, String type,
+                            String path, String content, String from) {
+        try {
+            JSONArray arr = loadHistory(this);
+            JSONObject o = new JSONObject();
+            o.put("k", kind);
+            o.put("n", name == null ? "" : name);
+            o.put("s", size == null ? "" : size);
+            o.put("t", System.currentTimeMillis());
+            o.put("y", type == null ? "" : type);
+            o.put("p", path == null ? "" : path);
+            o.put("c", content == null ? "" : content);
+            o.put("f", from == null ? "" : from);
+            arr.put(o);
+            while (arr.length() > 200) arr.remove(0);
+            saveHistory(this, arr);
+        } catch (Throwable ignore) { }
+    }
+
+    private volatile boolean running = false;
+    private DatagramSocket udpSocket;
+    private ServerSocket httpServer;
+    private ExecutorService pool;
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        startAsForeground();
+        running = true;
+        pool = Executors.newCachedThreadPool();
+        new Thread(this::udpLoop, "pd-transfer-udp").start();
+        new Thread(this::httpLoop, "pd-transfer-http").start();
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        return START_STICKY;
+    }
+
+    @Override
+    public void onDestroy() {
+        running = false;
+        if (udpSocket != null) udpSocket.close();
+        if (httpServer != null) {
+            try { httpServer.close(); } catch (IOException ignored) { }
+        }
+        if (pool != null) pool.shutdownNow();
+        super.onDestroy();
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+
+    // ---------------- 前台通知 ----------------
+
+    private void startAsForeground() {
+        createChannel();
+        Notification.Builder b;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            b = new Notification.Builder(this, CHANNEL_ID);
+        } else {
+            b = new Notification.Builder(this);
+        }
+        Intent open = new Intent(this, MainActivity.class);
+        open.putExtra("transfer_open", true);
+        int flag = PendingIntent.FLAG_UPDATE_CURRENT
+                | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0);
+        PendingIntent pi = PendingIntent.getActivity(this, 10, open, flag);
+        Notification n = b.setSmallIcon(android.R.drawable.stat_sys_upload)
+                .setContentTitle("PocketDesk 局域网互传")
+                .setContentText("同一 Wi-Fi 下可被发现并接收文件，点此打开")
+                .setContentIntent(pi)
+                .setOngoing(true)
+                .build();
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(1001, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+            } else {
+                startForeground(1001, n);
+            }
+        } catch (Throwable t) {
+            // 个别 ROM 对前台服务类型校验严格，降级为不带类型
+            try { startForeground(1001, n); } catch (Throwable ignore) { }
+        }
+    }
+
+    private void createChannel() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+        NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        if (nm == null) return;
+        NotificationChannel ch = new NotificationChannel(CHANNEL_ID, "局域网互传",
+                NotificationManager.IMPORTANCE_HIGH);
+        ch.setDescription("设备发现与文件接收提醒");
+        nm.createNotificationChannel(ch);
+    }
+
+    private void notifyOffer(String token, String kind, String name, String size, String from) {
+        createChannel();
+        boolean isText = "text".equals(kind);
+        String title = isText ? "收到文本投送" : "收到文件发送请求";
+        String preview = isText ? (from + " 想投送一段文本，点击查看") : (from + " → " + name + " (" + size + ")");
+        Notification.Builder b;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            b = new Notification.Builder(this, CHANNEL_ID);
+        } else {
+            b = new Notification.Builder(this);
+        }
+        Intent open = new Intent(this, MainActivity.class);
+        open.putExtra("transfer_token", token);
+        open.putExtra("transfer_name", name);
+        open.putExtra("transfer_size", size);
+        open.putExtra("transfer_from", from);
+        open.putExtra("transfer_kind", kind);
+        open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        int flag = PendingIntent.FLAG_UPDATE_CURRENT
+                | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0);
+        PendingIntent pi = PendingIntent.getActivity(this, token.hashCode(), open, flag);
+        Notification n = b.setSmallIcon(android.R.drawable.stat_sys_download)
+                .setContentTitle(title)
+                .setContentText(preview)
+                .setStyle(new Notification.BigTextStyle().bigText(preview + "，点击选择接收或拒绝"))
+                .setContentIntent(pi)
+                .setAutoCancel(true)
+                .setVibrate(new long[]{0, 180, 120, 180})
+                .build();
+        NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        if (nm != null) {
+            try { nm.notify(2000 + Math.abs(token.hashCode() % 100000), n); } catch (Throwable ignore) { }
+        }
+        // 应用在前台时直接弹窗（MainActivity 注册的动态接收器）
+        try {
+            Intent in = new Intent("com.pocketdesk.TRANSFER_OFFER");
+            in.setPackage(getPackageName());
+            in.putExtra("token", token).putExtra("name", name)
+                    .putExtra("size", size).putExtra("from", from)
+                    .putExtra("kind", kind);
+            sendBroadcast(in);
+        } catch (Throwable ignore) { }
+    }
+
+    private void notifyDone(String name, boolean ok, String detail) {
+        createChannel();
+        Notification.Builder b;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            b = new Notification.Builder(this, CHANNEL_ID);
+        } else {
+            b = new Notification.Builder(this);
+        }
+        Notification n = b.setSmallIcon(ok ? android.R.drawable.stat_sys_download_done
+                        : android.R.drawable.stat_notify_error)
+                .setContentTitle(ok ? "文件已接收" : "文件接收失败")
+                .setContentText(ok ? name + " 已保存到 下载/PocketDesk" : detail)
+                .setAutoCancel(true)
+                .build();
+        NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        if (nm != null) {
+            try { nm.notify(3000 + tokenSeq.getAndIncrement() % 100000, n); } catch (Throwable ignore) { }
+        }
+    }
+
+    /** 文本到达通知：点击进来后由 MainActivity 从历史里取出文本弹出查看框。 */
+    private void notifyTextArrived(String text, String from) {
+        createChannel();
+        Notification.Builder b;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            b = new Notification.Builder(this, CHANNEL_ID);
+        } else {
+            b = new Notification.Builder(this);
+        }
+        Intent open = new Intent(this, MainActivity.class);
+        open.putExtra("transfer_show_text", true);
+        open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        int flag = PendingIntent.FLAG_UPDATE_CURRENT
+                | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0);
+        PendingIntent pi = PendingIntent.getActivity(this, 4001, open, flag);
+        String preview = text.length() > 60 ? text.substring(0, 60) + "…" : text;
+        Notification n = b.setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setContentTitle("收到文本 · " + (from == null || from.isEmpty() ? "未知设备" : from))
+                .setContentText(preview)
+                .setStyle(new Notification.BigTextStyle().bigText(text))
+                .setContentIntent(pi)
+                .setAutoCancel(true)
+                .build();
+        NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        if (nm != null) {
+            try { nm.notify(4002, n); } catch (Throwable ignore) { }
+        }
+        // 前台直接在应用内弹出文本查看框
+        try {
+            Intent in = new Intent("com.pocketdesk.TRANSFER_TEXT");
+            in.setPackage(getPackageName());
+            in.putExtra("text", text).putExtra("from", from == null ? "" : from);
+            sendBroadcast(in);
+        } catch (Throwable ignore) { }
+    }
+
+    /** 按 UTF-8 读取 body 为文本。 */
+    private static String readText(InputStream in, int length) {
+        try {
+            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[16384];
+            int remain = length > 0 ? length : Integer.MAX_VALUE;
+            while (remain > 0) {
+                int want = Math.min(buf.length, remain);
+                int n = in.read(buf, 0, want);
+                if (n < 0) break;
+                bos.write(buf, 0, n);
+                remain -= n;
+            }
+            return new String(bos.toByteArray(), StandardCharsets.UTF_8);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static String humanSize(long bytes) {
+        if (bytes < 1024) return bytes + " B";
+        if (bytes < 1024 * 1024) return String.format(Locale.CHINA, "%.1f KB", bytes / 1024.0);
+        return String.format(Locale.CHINA, "%.1f MB", bytes / (1024.0 * 1024.0));
+    }
+
+    // ---------------- UDP 发现应答 ----------------
+
+    private String deviceName() {
+        String n = android.provider.Settings.Secure.getString(
+                getContentResolver(), "bluetooth_name");
+        if (n == null || n.trim().isEmpty()) n = Build.MODEL;
+        if (n == null || n.trim().isEmpty()) n = "PocketDesk 手机";
+        return n.replace("\\", "").replace("\"", "").replace("\n", " ").trim();
+    }
+
+    private void udpLoop() {
+        try {
+            udpSocket = new DatagramSocket(DISCOVERY_PORT);
+            udpSocket.setBroadcast(true);
+            byte[] buf = new byte[1024];
+            while (running) {
+                DatagramPacket req = new DatagramPacket(buf, buf.length);
+                udpSocket.receive(req);
+                String msg = new String(req.getData(), 0, req.getLength(), StandardCharsets.UTF_8).trim();
+                if (!DISCOVER_MAGIC.equals(msg)) continue;
+                String json = "{\"n\":\"" + deviceName() + "\",\"p\":" + HTTP_PORT + "}";
+                byte[] out = json.getBytes(StandardCharsets.UTF_8);
+                udpSocket.send(new DatagramPacket(out, out.length, req.getAddress(), req.getPort()));
+            }
+        } catch (Throwable ignore) {
+            // 端口被占用或网络切换：服务继续提供 HTTP，扫描端会显示没有设备
+        }
+    }
+
+    // ---------------- 极简 HTTP 服务 ----------------
+
+    private void httpLoop() {
+        try {
+            httpServer = new ServerSocket();
+            httpServer.setReuseAddress(true);
+            httpServer.bind(new InetSocketAddress(HTTP_PORT));
+            while (running) {
+                final Socket s = httpServer.accept();
+                pool.execute(() -> {
+                    try {
+                        s.setSoTimeout(30000);
+                        handle(s);
+                    } catch (Throwable ignore) {
+                    } finally {
+                        try { s.close(); } catch (IOException ignored) { }
+                    }
+                });
+            }
+        } catch (Throwable ignore) { }
+    }
+
+    private void handle(Socket s) throws IOException {
+        InputStream in = s.getInputStream();
+        OutputStream os = s.getOutputStream();
+        // 逐字节读请求头，避免 BufferedReader 预读把 body 吞掉
+        ByteArrayOutputStream hb = new ByteArrayOutputStream();
+        int b;
+        while ((b = in.read()) != -1) {
+            hb.write(b);
+            if (hb.size() >= 4) {
+                byte[] a = hb.toByteArray();
+                int n = a.length;
+                if (a[n - 4] == '\r' && a[n - 3] == '\n'
+                        && a[n - 2] == '\r' && a[n - 1] == '\n') break;
+            }
+        }
+        String head = hb.toString("ISO-8859-1");
+        String[] lines = head.split("\r\n");
+        if (lines.length == 0) return;
+        String[] first = lines[0].split(" ");
+        if (first.length < 2) return;
+        String method = first[0];
+        String target = first[1];
+        int q = target.indexOf('?');
+        String path = q >= 0 ? target.substring(0, q) : target;
+        String query = q >= 0 ? target.substring(q + 1) : "";
+        int contentLength = 0;
+        for (int i = 1; i < lines.length; i++) {
+            if (lines[i].toLowerCase(Locale.ROOT).startsWith("content-length:")) {
+                try { contentLength = Integer.parseInt(lines[i].substring(15).trim()); }
+                catch (NumberFormatException ignored) { }
+            }
+        }
+
+        if ("GET".equals(method) && "/ping".equals(path)) {
+            json(os, "{\"app\":\"pocketdesk\",\"n\":\"" + deviceName() + "\",\"p\":" + HTTP_PORT + "}");
+        } else if (("/offer".equals(path)) && ("GET".equals(method) || "POST".equals(method))) {
+            String fn = param(query, "fn", "");
+            String sz = param(query, "sz", "0");
+            String from = param(query, "from", "未知设备");
+            String kind = param(query, "kind", "file");   // text | file
+            String token = "t" + tokenSeq.getAndIncrement();
+            decisions.put(token, 0);
+            offers.put(token, new String[]{kind, fn, sz, from});
+            notifyOffer(token, kind, fn, sz, from);
+            json(os, "{\"token\":\"" + token + "\"}");
+        } else if ("GET".equals(method) && "/status".equals(path)) {
+            String token = param(query, "token", "");
+            int state = token.isEmpty() ? -1 : (decisions.getOrDefault(token, -1));
+            json(os, "{\"state\":" + state + "}");
+        } else if ("POST".equals(method) && "/upload".equals(path)) {
+            String token = param(query, "token", "");
+            Integer decide = decisions.remove(token);
+            String[] meta = offers.remove(token);
+            if (decide == null || decide != 1) {
+                json(os, "{\"ok\":false,\"msg\":\"rejected\"}");
+                return;
+            }
+            String kind = meta != null ? meta[0] : "file";
+            String from = meta != null ? meta[3] : "";
+            boolean ok;
+            if ("text".equals(kind)) {
+                // 文本：按 UTF-8 读取，写入接收历史并弹文本框
+                String text = readText(in, contentLength);
+                addHistory("text", "文本", text == null ? "0 字" : text.length() + " 字",
+                        "文本", "", text, from);
+                notifyTextArrived(text == null ? "" : text, from);
+                ok = text != null;
+            } else {
+                String fn = meta != null ? meta[1] : param(query, "fn", "file");
+                String saved = saveFile(in, fn, contentLength);
+                ok = saved != null;
+                if (ok) {
+                    addHistory("file", safeName(fn), humanSize(contentLength),
+                            guessMime(safeName(fn)), saved, "", from);
+                }
+                notifyDone(fn, ok, ok ? "" : "写入下载目录失败");
+            }
+            json(os, "{\"ok\":" + ok + ",\"msg\":\"" + (ok ? "ok" : "failed") + "\"}");
+        } else {
+            json(os, "{\"ok\":false,\"msg\":\"unknown\"}");
+        }
+    }
+
+    private void json(OutputStream os, String body) throws IOException {
+        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+        os.write(("HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\n"
+                + "Content-Length: " + bytes.length + "\r\nConnection: close\r\n\r\n")
+                .getBytes(StandardCharsets.ISO_8859_1));
+        os.write(bytes);
+        os.flush();
+    }
+
+    private static String param(String query, String key, String def) {
+        String[] parts = query.split("&");
+        for (String p : parts) {
+            int i = p.indexOf('=');
+            if (i < 0) continue;
+            if (!p.substring(0, i).equals(key)) continue;
+            try { return java.net.URLDecoder.decode(p.substring(i + 1), "UTF-8"); }
+            catch (Exception e) { return p.substring(i + 1); }
+        }
+        return def;
+    }
+
+    /** 文件名去掉路径与危险字符，避免目录穿越。 */
+    private static String safeName(String name) {
+        String n = name == null ? "" : name.trim();
+        int slash = Math.max(n.lastIndexOf('/'), n.lastIndexOf('\\'));
+        if (slash >= 0) n = n.substring(slash + 1);
+        n = n.replace("..", "_").replace(":", "_").replace("\"", "").trim();
+        if (n.isEmpty()) n = "PocketDesk_文件";
+        return n;
+    }
+
+    private String saveFile(InputStream in, String rawName, int length) {
+        String name = safeName(rawName);
+        String mime = guessMime(name);
+        // 先把收到的字节完整读进内存，再分别写入不同目标，避免 InputStream 只能读一次。
+        byte[] data;
+        try {
+            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[16384];
+            int remain = length > 0 ? length : Integer.MAX_VALUE;
+            while (remain > 0) {
+                int want = Math.min(buf.length, remain);
+                int n = in.read(buf, 0, want);
+                if (n < 0) break;
+                bos.write(buf, 0, n);
+                remain -= n;
+            }
+            data = bos.toByteArray();
+        } catch (Throwable t) {
+            return null;
+        }
+        if (data.length == 0 && length > 0) return null;
+
+        // 方案 A（API 29+）：MediaStore 写入公共 Download/PocketDesk，写入后回读校验
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                ContentValues cv = new ContentValues();
+                cv.put(MediaStore.Downloads.DISPLAY_NAME, name);
+                cv.put(MediaStore.Downloads.MIME_TYPE, mime);
+                cv.put(MediaStore.Downloads.RELATIVE_PATH,
+                        android.os.Environment.DIRECTORY_DOWNLOADS + "/PocketDesk");
+                cv.put(MediaStore.Downloads.IS_PENDING, 1);
+                Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+                if (uri != null) {
+                    OutputStream os = getContentResolver().openOutputStream(uri);
+                    if (os != null) {
+                        try {
+                            os.write(data);
+                            os.flush();
+                        } finally {
+                            try { os.close(); } catch (IOException ignored) { }
+                        }
+                        cv.clear();
+                        cv.put(MediaStore.Downloads.IS_PENDING, 0);
+                        getContentResolver().update(uri, cv, null, null);
+                        // 回读校验：能读回等长数据才算成功
+                        InputStream check = getContentResolver().openInputStream(uri);
+                        if (check != null) {
+                            try {
+                                int total = 0;
+                                byte[] b = new byte[8192];
+                                int n;
+                                while ((n = check.read(b)) > 0) total += n;
+                                if (total == data.length) return uri.toString();
+                            } finally {
+                                try { check.close(); } catch (IOException ignored) { }
+                            }
+                        }
+                    }
+                    // MediaStore 写入无效则删除这条记录，走降级方案
+                    try { getContentResolver().delete(uri, null, null); } catch (Throwable ignore) { }
+                }
+            } catch (Throwable ignore) { }
+        }
+
+        // 方案 B（降级 / API<29）：直接写文件系统，公共 Download/PocketDesk，失败退私有目录
+        try {
+            File dir = null;
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                File pub = new File(android.os.Environment.getExternalStoragePublicDirectory(
+                        android.os.Environment.DIRECTORY_DOWNLOADS), "PocketDesk");
+                if (pub.exists() || pub.mkdirs()) dir = pub;
+            }
+            if (dir == null) {
+                dir = getExternalFilesDir("Transfer");
+                if (dir != null && !dir.exists()) dir.mkdirs();
+            }
+            if (dir == null) return null;
+            File f = uniqueFile(dir, name);
+            OutputStream os = new FileOutputStream(f);
+            try {
+                os.write(data);
+                os.flush();
+            } finally {
+                try { os.close(); } catch (IOException ignored) { }
+            }
+            return f.exists() && f.length() == data.length ? f.getAbsolutePath() : null;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static File uniqueFile(File dir, String name) {
+        File f = new File(dir, name);
+        int idx = 1;
+        while (f.exists()) {
+            int dot = name.lastIndexOf('.');
+            String stem = dot > 0 ? name.substring(0, dot) : name;
+            String ext = dot > 0 ? name.substring(dot) : "";
+            f = new File(dir, stem + "(" + idx++ + ")" + ext);
+        }
+        return f;
+    }
+
+    private static String guessMime(String name) {
+        String n = name.toLowerCase(Locale.ROOT);
+        if (n.endsWith(".png")) return "image/png";
+        if (n.endsWith(".jpg") || n.endsWith(".jpeg")) return "image/jpeg";
+        if (n.endsWith(".gif")) return "image/gif";
+        if (n.endsWith(".pdf")) return "application/pdf";
+        if (n.endsWith(".txt")) return "text/plain";
+        if (n.endsWith(".zip")) return "application/zip";
+        if (n.endsWith(".mp4")) return "video/mp4";
+        if (n.endsWith(".mp3")) return "audio/mpeg";
+        return "application/octet-stream";
+    }
+
+    private static void copy(InputStream in, OutputStream out, int length) throws IOException {
+        byte[] buf = new byte[16384];
+        int remain = length > 0 ? length : Integer.MAX_VALUE;
+        while (remain > 0) {
+            int want = Math.min(buf.length, remain);
+            int n = in.read(buf, 0, want);
+            if (n < 0) break;
+            out.write(buf, 0, n);
+            remain -= n;
+        }
+    }
+
+    /** 供 MainActivity 扫描使用：广播发现，返回 LAN 内可互传设备。 */
+    static java.util.List<String> discover(Context ctx) {
+        java.util.List<String> result = new java.util.ArrayList<>();
+        DatagramSocket socket = null;
+        try {
+            socket = new DatagramSocket(0);
+            socket.setBroadcast(true);
+            socket.setSoTimeout(450);
+            byte[] data = DISCOVER_MAGIC.getBytes(StandardCharsets.UTF_8);
+            socket.send(new DatagramPacket(data, data.length,
+                    java.net.InetAddress.getByName("255.255.255.255"), DISCOVERY_PORT));
+            long deadline = System.currentTimeMillis() + 3000;
+            byte[] buf = new byte[1024];
+            java.util.Set<String> seen = new java.util.HashSet<>();
+            while (System.currentTimeMillis() < deadline) {
+                try {
+                    DatagramPacket reply = new DatagramPacket(buf, buf.length);
+                    socket.receive(reply);
+                    String json = new String(reply.getData(), 0, reply.getLength(), StandardCharsets.UTF_8);
+                    if (!json.contains("\"p\":")) continue;
+                    String ip = reply.getAddress().getHostAddress();
+                    if (ip.startsWith("127.") || ip.startsWith("169.254.")) continue;
+                    if (isSelf(ctx, ip)) continue;
+                    int p = HTTP_PORT;
+                    java.util.regex.Matcher m = java.util.regex.Pattern
+                            .compile("\"p\"\\s*:\\s*(\\d+)").matcher(json);
+                    if (m.find()) { try { p = Integer.parseInt(m.group(1)); } catch (Exception ignored) { } }
+                    java.util.regex.Matcher nm = java.util.regex.Pattern
+                            .compile("\"n\"\\s*:\\s*\"([^\"]*)\"").matcher(json);
+                    String name = nm.find() ? nm.group(1) : ip;
+                    String key = ip + ":" + p;
+                    if (seen.add(key)) result.add(name + "|" + key);
+                } catch (SocketTimeoutException ignored) {
+                    // 继续等
+                }
+            }
+        } catch (Throwable ignore) {
+        } finally {
+            if (socket != null) socket.close();
+        }
+        return result;
+    }
+
+    private static boolean isSelf(Context ctx, String ip) {
+        try {
+            java.util.Enumeration<java.net.NetworkInterface> ens =
+                    java.net.NetworkInterface.getNetworkInterfaces();
+            while (ens.hasMoreElements()) {
+                java.util.Enumeration<java.net.InetAddress> addrs = ens.nextElement().getInetAddresses();
+                while (addrs.hasMoreElements()) {
+                    if (ip.equals(addrs.nextElement().getHostAddress())) return true;
+                }
+            }
+        } catch (Throwable ignore) { }
+        return false;
+    }
+}

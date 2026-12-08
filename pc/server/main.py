@@ -796,6 +796,14 @@ class Handler(BaseHTTPRequestHandler):
                 ],
             })
             return
+        if path == "/api/pair/status":
+            # 手机轮询异步配对结果（无需 token，配对前调用）
+            ticket = parse_qs(urlsplit(self.path).query).get("ticket", [""])[0]
+            if not ticket:
+                self._json({"error": "缺少参数"}, 400)
+                return
+            self._json(self.app.pair_status(ticket))
+            return
         if path == "/api/check":
             if not self._authorized():
                 self._json({"error": "未配对"}, 401)
@@ -955,15 +963,15 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"error": "配对码不正确"}, 403)
                 return
             attempts.clear()
-            # 配对码正确不等于放行：首次配对需在电脑端确认（显示设备 IP 与型号）
+            # 配对码正确不等于放行：首次配对需在电脑端确认（显示设备 IP 与型号）。
+            # 关键：确认过程可能要等用户走到电脑点「允许」几十秒，不能同步阻塞这个 HTTP
+            # 请求——移动网络 NAT 会回收长时间无数据的空闲连接，导致手机端 fetch 失败
+            # （表现为「电脑弹了窗、点了允许，手机却提示无法连接」）。改为立即返回
+            # 一个 ticket，后台线程负责弹窗确认，手机轮询 /api/pair/status 取结果。
             model = Controller._device_model(self.headers.get("User-Agent", ""))
-            ok = self.app.request_pair_approval(
-                self.client_address[0].replace("::ffff:", ""), model)
-            if not ok:
-                self._json({"error": "电脑端已拒绝本次配对"}, 403)
-                return
-            log(f"新设备配对成功 ({ip})")
-            self._json({"ok": True, "token": self.app.secret["token"]})
+            ip_clean = self.client_address[0].replace("::ffff:", "")
+            ticket = self.app.begin_pair(ip_clean, model)
+            self._json({"ok": True, "pending": True, "ticket": ticket})
             return
         if not self._authorized():
             self._json({"error": "未配对"}, 401)
@@ -1091,6 +1099,10 @@ class AppServer(ThreadingHTTPServer):
         # 同一 IP 的并发配对请求只弹一次窗，其余共享同一次结果
         self._pair_pending: dict[str, dict] = {}
         self._pair_pending_lock = threading.Lock()
+        # 异步配对：POST /api/pair 立即返回 ticket，手机轮询 /api/pair/status 取结果，
+        # 避免「同步阻塞等电脑端点允许」期间移动网络 NAT 回收空闲连接导致手机端失败。
+        self._pair_tickets: dict[str, dict] = {}  # ticket -> {state, token, ts}
+        self._pair_tickets_lock = threading.Lock()
 
     def device_name(self, ip: str) -> str:
         """根据客户端 IP 找已连接会话的设备型号，找不到就用 IP。"""
@@ -1159,6 +1171,56 @@ class AppServer(ThreadingHTTPServer):
                 self._pair_pending.pop(ip, None)
         log(f"{'✓ 已允许' if ok else '✕ 已拒绝'} {model or '未知设备'}（{ip}）的配对请求")
         return ok
+
+    def begin_pair(self, ip: str, model: str) -> str:
+        """开始一次异步配对：返回 ticket，后台线程弹窗确认，结果存入 _pair_tickets。
+
+        这样 POST /api/pair 立刻返回，不被「等用户点允许」阻塞；HTTP 连接不会因
+        长时间空闲被移动网络 NAT 回收。
+        """
+        import secrets as _secrets
+        ticket = _secrets.token_hex(12)
+        with self._pair_tickets_lock:
+            # 清掉 3 分钟前的旧票据，避免无限增长
+            cutoff = time.time() - 180
+            for t in [k for k, v in self._pair_tickets.items() if v["ts"] < cutoff]:
+                self._pair_tickets.pop(t, None)
+            self._pair_tickets[ticket] = {"state": "pending", "token": None, "ts": time.time()}
+
+        def worker() -> None:
+            try:
+                ok = self.request_pair_approval(ip, model)
+            except Exception as exc:  # noqa: BLE001
+                log(f"!! 配对确认线程出错: {exc}")
+                ok = False
+            with self._pair_tickets_lock:
+                entry = self._pair_tickets.get(ticket)
+                if entry is not None:
+                    entry["state"] = "approved" if ok else "denied"
+                    entry["token"] = self.secret["token"] if ok else None
+                    entry["ts"] = time.time()
+            if ok:
+                log(f"新设备配对成功 ({ip})")
+
+        threading.Thread(target=worker, name="pd-pair", daemon=True).start()
+        return ticket
+
+    def pair_status(self, ticket: str) -> dict:
+        """查询异步配对结果：pending / approved（带 token）/ denied / expired。"""
+        with self._pair_tickets_lock:
+            entry = self._pair_tickets.get(ticket)
+            if entry is None:
+                return {"state": "expired"}
+            state = entry["state"]
+            token = entry["token"]
+            # 已出结果后短暂可重复读取（手机可能重试轮询），过期清理由 begin_pair 负责
+            if state != "pending" and time.time() - entry["ts"] > 120:
+                self._pair_tickets.pop(ticket, None)
+                return {"state": "expired"}
+        resp = {"state": state}
+        if state == "approved" and token:
+            resp["token"] = token
+        return resp
 
     def upload_allowed(self, ip: str) -> bool:
         with self.upload_lock:

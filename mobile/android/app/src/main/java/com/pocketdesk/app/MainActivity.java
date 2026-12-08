@@ -40,6 +40,7 @@ import android.widget.ArrayAdapter;
 import android.widget.AdapterView;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
@@ -53,6 +54,7 @@ import androidx.core.content.FileProvider;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
@@ -80,6 +82,8 @@ public class MainActivity extends Activity {
     private static final int DISCOVERY_PORT = 8790;
     private static final int REQ_FILE_CHOOSER = 7001;
     private static final int REQ_CAMERA = 7002;
+    private static final int REQ_TRANSFER_FILE = 7003;
+    private static final int REQ_TRANSFER_PERMS = 7004;
     private static final String SCAN_PAGE = "file:///android_asset/scanner.html";
 
     private SharedPreferences prefs;
@@ -96,7 +100,52 @@ public class MainActivity extends Activity {
     private Button navMeBtn;
     private TextView myVersion;
     private TextView versionAction;
+    private TextView cacheSizeText;
     private LinearLayout webPanel;
+    private FrameLayout transferPanel;
+    private View transferHomeView;
+    private View transferTextView;
+    private View transferHistoryView;
+    private LinearLayout transferActions;
+    private LinearLayout transferDeviceList;
+    private TextView transferDeviceEmpty;
+    private TextView transferScanHint;
+    private View radarPulse;
+    private ProgressBar radarProgress;
+    private TextView transferTextTarget;
+    private EditText transferTextInput;
+    private Button transferTextSendBtn;
+    private TextView transferTextStatus;
+    private LinearLayout transferHistoryList;
+    private TextView transferHistoryEmpty;
+    private LinearLayout transferDeleteBar;
+    private Button transferDeleteBtn;
+    private String selectedTransferDevice = null;   // "名称|ip:port"
+    private Uri pendingTransferUri = null;
+    private String pendingTransferName = null;
+    private long pendingTransferSize = 0;
+    private boolean historyMultiMode = false;
+    private final java.util.Set<Integer> historySelected = new java.util.HashSet<>();
+    private boolean transferReceiverRegistered = false;
+    private final BroadcastReceiver transferOfferReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            try {
+                showReceiveDialog(intent.getStringExtra("token"),
+                        intent.getStringExtra("name"), intent.getStringExtra("size"),
+                        intent.getStringExtra("from"), intent.getStringExtra("kind"));
+            } catch (Throwable ignore) { }
+        }
+    };
+    private final BroadcastReceiver transferTextReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            try {
+                showTextViewDialog(intent.getStringExtra("text"), intent.getStringExtra("from"));
+            } catch (Throwable ignore) { }
+        }
+    };
+    private boolean transferTextReceiverRegistered = false;
     private EditText addressEdit;
     private Spinner deviceSpinner;
     private ProgressBar discoverProgress;
@@ -136,7 +185,25 @@ public class MainActivity extends Activity {
         navMeBtn = findViewById(R.id.navMe);
         myVersion = findViewById(R.id.myVersion);
         versionAction = findViewById(R.id.versionAction);
+        cacheSizeText = findViewById(R.id.cacheSizeText);
         webPanel = findViewById(R.id.webPanel);
+        transferPanel = findViewById(R.id.transferPanel);
+        transferHomeView = findViewById(R.id.transferHomeView);
+        transferTextView = findViewById(R.id.transferTextView);
+        transferHistoryView = findViewById(R.id.transferHistoryView);
+        transferActions = findViewById(R.id.transferActions);
+        transferDeviceList = findViewById(R.id.transferDeviceList);
+        transferDeviceEmpty = findViewById(R.id.transferDeviceEmpty);
+        transferScanHint = findViewById(R.id.transferScanHint);
+        radarPulse = findViewById(R.id.radarPulse);
+        radarProgress = findViewById(R.id.radarProgress);
+        transferTextTarget = findViewById(R.id.transferTextTarget);
+        transferTextInput = findViewById(R.id.transferTextInput);
+        transferTextSendBtn = findViewById(R.id.transferTextSendBtn);
+        transferTextStatus = findViewById(R.id.transferTextStatus);
+        transferHistoryList = findViewById(R.id.transferHistoryList);
+        transferHistoryEmpty = findViewById(R.id.transferHistoryEmpty);
+        transferDeleteBar = findViewById(R.id.transferDeleteBar);
         addressEdit = findViewById(R.id.addressEdit);
         deviceSpinner = findViewById(R.id.deviceSpinner);
         discoverProgress = findViewById(R.id.discoverProgress);
@@ -182,9 +249,25 @@ public class MainActivity extends Activity {
         navHomeBtn.setOnClickListener(v -> showNav("home"));
         navMeBtn.setOnClickListener(v -> showNav("me"));
         findViewById(R.id.versionRow).setOnClickListener(v -> checkGithubUpdate(true));
-        findViewById(R.id.ghRow).setOnClickListener(v -> openReleasePage());
+        findViewById(R.id.clearCacheRow).setOnClickListener(v -> confirmClearCache());
+        // 局域网互传（AirDrop 风格）
+        findViewById(R.id.transferRow).setOnClickListener(v -> showTransfer());
+        findViewById(R.id.transferBackBtn).setOnClickListener(v -> showNav("me"));
+        findViewById(R.id.transferHistoryBtn).setOnClickListener(v -> showTransferHistory());
+        findViewById(R.id.transferTextBtn).setOnClickListener(v -> showTransferText());
+        findViewById(R.id.transferFileBtn).setOnClickListener(v -> pickTransferFile());
+        findViewById(R.id.transferTextBackBtn).setOnClickListener(v -> showTransferHome());
+        findViewById(R.id.transferTextSendBtn).setOnClickListener(v -> sendTransferText());
+        findViewById(R.id.transferHistoryBackBtn).setOnClickListener(v -> showTransferHome());
+        findViewById(R.id.transferMultiBtn).setOnClickListener(v -> toggleHistoryMulti());
+        findViewById(R.id.transferCancelMultiBtn).setOnClickListener(v -> cancelHistoryMulti());
+        transferDeleteBtn = findViewById(R.id.transferDeleteBtn);
+        transferDeleteBtn.setOnClickListener(v -> deleteSelectedHistory());
         applyMode(prefs.getString(KEY_MODE, "lan"));
         showNav("home");
+        startTransferService();
+        // 从通知点击进来：弹出接收确认
+        handleTransferIntent(getIntent());
         // 启动后静默检查一次 GitHub 新版本（失败不打扰）
         main.postDelayed(() -> checkGithubUpdate(false), 3500);
     }
@@ -216,7 +299,7 @@ public class MainActivity extends Activity {
         if (wan) {
             modeHint.setText("在外网/流量下连接家中的电脑：在电脑端「连接与安全」页复制带「公网」标记的 IPv6 地址，粘贴到下方。地址变更后需重新复制。");
             addressEdit.setHint("粘贴公网地址，如 http://[2409:..]:8788");
-            statusText.setText("公网模式：手机需使用移动流量（支持 IPv6），\n电脑端服务保持运行。");
+            statusText.setText("首次连接需在电脑窗口查看 6 位配对码。\n公网模式：手机使用移动流量（需支持 IPv6），电脑端服务保持运行。");
         } else {
             modeHint.setText("电脑和手机连同一个 Wi-Fi，点「自动发现」即可找到电脑。");
             addressEdit.setHint("例如 http://192.168.1.10:8788");
@@ -394,6 +477,33 @@ public class MainActivity extends Activity {
             }
             fileChooserCallback.onReceiveValue(uris);
             fileChooserCallback = null;
+        } else if (requestCode == REQ_TRANSFER_FILE && resultCode == RESULT_OK && data != null) {
+            Uri u = data.getData();
+            if (u != null) {
+                if (selectedTransferDevice == null) {
+                    toast("请先在附近设备里点选一台设备");
+                    return;
+                }
+                pendingTransferUri = u;
+                String display = null;
+                long sz = 0;
+                Cursor cur = getContentResolver().query(u, null, null, null, null);
+                if (cur != null) {
+                    try {
+                        if (cur.moveToFirst()) {
+                            int ni = cur.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME);
+                            int si = cur.getColumnIndex(android.provider.OpenableColumns.SIZE);
+                            if (ni >= 0) display = cur.getString(ni);
+                            if (si >= 0) sz = cur.getLong(si);
+                        }
+                    } finally {
+                        cur.close();
+                    }
+                }
+                pendingTransferName = display == null ? "文件" : display;
+                pendingTransferSize = sz;
+                sendTransferFile();
+            }
         } else {
             super.onActivityResult(requestCode, resultCode, data);
         }
@@ -678,10 +788,40 @@ public class MainActivity extends Activity {
             pendingApk = null;
             installApk(apk);
         }
+        registerTransferReceiver();
+        registerTransferTextReceiver();
+    }
+
+    private void registerTransferReceiver() {
+        if (transferReceiverRegistered) return;
+        try {
+            ContextCompat.registerReceiver(this, transferOfferReceiver,
+                    new IntentFilter("com.pocketdesk.TRANSFER_OFFER"),
+                    ContextCompat.RECEIVER_NOT_EXPORTED);
+            transferReceiverRegistered = true;
+        } catch (Throwable ignore) { }
+    }
+
+    private void registerTransferTextReceiver() {
+        if (transferTextReceiverRegistered) return;
+        try {
+            ContextCompat.registerReceiver(this, transferTextReceiver,
+                    new IntentFilter("com.pocketdesk.TRANSFER_TEXT"),
+                    ContextCompat.RECEIVER_NOT_EXPORTED);
+            transferTextReceiverRegistered = true;
+        } catch (Throwable ignore) { }
     }
 
     @Override
     protected void onDestroy() {
+        if (transferReceiverRegistered) {
+            try { unregisterReceiver(transferOfferReceiver); } catch (Throwable ignore) { }
+            transferReceiverRegistered = false;
+        }
+        if (transferTextReceiverRegistered) {
+            try { unregisterReceiver(transferTextReceiver); } catch (Throwable ignore) { }
+            transferTextReceiverRegistered = false;
+        }
         if (updateReceiverRegistered) {
             try {
                 unregisterReceiver(updateReceiver);
@@ -921,6 +1061,7 @@ public class MainActivity extends Activity {
         homePanel.setVisibility(home ? View.VISIBLE : View.GONE);
         mePanel.setVisibility(home ? View.GONE : View.VISIBLE);
         addPanel.setVisibility(View.GONE);
+        transferPanel.setVisibility(View.GONE);
         fabBtn.setVisibility(home ? View.VISIBLE : View.GONE);
         navHomeBtn.setTextColor(home ? 0xFF54D6FF : 0xFF8B9AB8);
         navHomeBtn.setTypeface(null, home ? Typeface.BOLD : Typeface.NORMAL);
@@ -929,6 +1070,8 @@ public class MainActivity extends Activity {
         if (home) {
             renderDevices();
             myVersion.setText("当前版本 v" + appVersion());
+        } else {
+            refreshCacheSize();
         }
     }
 
@@ -959,13 +1102,727 @@ public class MainActivity extends Activity {
         webPanel.setVisibility(View.VISIBLE);
     }
 
-    private void openReleasePage() {
+    // ==================== 局域网互传 ====================
+
+    /** 启动互传常驻服务（Android 8+ 需前台服务）。 */
+    private void startTransferService() {
         try {
-            startActivity(new Intent(Intent.ACTION_VIEW,
-                    Uri.parse("https://github.com/jycao2/pocketdesk/releases")));
-        } catch (Exception e) {
-            toast("没有可用的浏览器");
+            Intent it = new Intent(this, TransferService.class);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(it);
+            } else {
+                startService(it);
+            }
+        } catch (Throwable ignore) {
+            // 后台限制等场景下稍后进入互传页再试
         }
+    }
+
+    /** 进入互传页（从「我的」卡片进入）：展示发现页并自动扫描。 */
+    private void showTransfer() {
+        applyImmersiveMode(false);
+        webView.stopLoading();
+        webView.loadUrl("about:blank");
+        webPanel.setVisibility(View.GONE);
+        navShell.setVisibility(View.VISIBLE);
+        homePanel.setVisibility(View.GONE);
+        mePanel.setVisibility(View.GONE);
+        addPanel.setVisibility(View.GONE);
+        transferPanel.setVisibility(View.VISIBLE);
+        fabBtn.setVisibility(View.GONE);
+        navHomeBtn.setTextColor(0xFF8B9AB8);
+        navMeBtn.setTextColor(0xFF8B9AB8);
+        startTransferService();
+        showTransferHome();
+    }
+
+    /** 互传主页：显示雷达 + 设备，进入即自动扫描。 */
+    private void showTransferHome() {
+        transferHomeView.setVisibility(View.VISIBLE);
+        transferActions.setVisibility(View.VISIBLE);
+        transferTextView.setVisibility(View.GONE);
+        transferHistoryView.setVisibility(View.GONE);
+        transferDeleteBar.setVisibility(View.GONE);
+        cancelHistoryMulti();
+        renderTransferDevices();
+        scanTransferDevices();
+    }
+
+    /** 雷达脉冲动画：透明圆由小变大循环，模拟扫描波。 */
+    private void startRadarAnimation() {
+        if (radarPulse == null) return;
+        android.view.animation.Animation anim = new android.view.animation.ScaleAnimation(0.35f, 1f, 0.35f, 1f,
+                android.view.animation.Animation.RELATIVE_TO_SELF, 0.5f,
+                android.view.animation.Animation.RELATIVE_TO_SELF, 0.5f);
+        anim.setDuration(1800);
+        anim.setRepeatCount(android.view.animation.Animation.INFINITE);
+        anim.setInterpolator(new android.view.animation.DecelerateInterpolator());
+        radarPulse.startAnimation(anim);
+    }
+
+    /** 扫描局域网内同 App 设备（后台线程，结果回主线程渲染）。 */
+    private void scanTransferDevices() {
+        transferScanHint.setText("正在发现附近的设备…");
+        radarProgress.setVisibility(View.VISIBLE);
+        startRadarAnimation();
+        new Thread(() -> {
+            final java.util.List<String> found = TransferService.discover(this);
+            main.post(() -> {
+                radarProgress.setVisibility(View.GONE);
+                selectedTransferDevice = null;
+                prefs.edit().putString("transfer_devices", joinDevices(found)).apply();
+                renderTransferDevices();
+                transferScanHint.setText(found.isEmpty()
+                        ? "没有发现设备 · 对方需打开本 App 且在同一 Wi-Fi"
+                        : "发现 " + found.size() + " 台设备 · 下拉可再次扫描");
+            });
+        }, "pd-transfer-scan").start();
+    }
+
+    /** 文本投送页：需先选设备。 */
+    private void showTransferText() {
+        if (selectedTransferDevice == null) {
+            toast("请先在附近设备里点选一台设备");
+            return;
+        }
+        transferHomeView.setVisibility(View.GONE);
+        transferActions.setVisibility(View.GONE);
+        transferHistoryView.setVisibility(View.GONE);
+        transferTextView.setVisibility(View.VISIBLE);
+        int sep = selectedTransferDevice.lastIndexOf('|');
+        transferTextTarget.setText("目标设备：" + selectedTransferDevice.substring(0, sep));
+        transferTextStatus.setText("对方确认后，文本会显示在其屏幕上，可一键复制到剪贴板。");
+    }
+
+    /** 接收历史页。 */
+    private void showTransferHistory() {
+        transferHomeView.setVisibility(View.GONE);
+        transferActions.setVisibility(View.GONE);
+        transferTextView.setVisibility(View.GONE);
+        transferHistoryView.setVisibility(View.VISIBLE);
+        cancelHistoryMulti();
+        renderHistory();
+    }
+
+    /** 渲染接收历史：每条显示文件名/大小/类型/时间，文本项点击可再看，文件项点击打开。 */
+    private void renderHistory() {
+        transferHistoryList.removeAllViews();
+        org.json.JSONArray arr = TransferService.loadHistory(this);
+        transferHistoryEmpty.setVisibility(arr.length() == 0 ? View.VISIBLE : View.GONE);
+        for (int i = arr.length() - 1; i >= 0; i--) {
+            final int idx = i;
+            final org.json.JSONObject o;
+            try { o = arr.getJSONObject(i); } catch (Throwable t) { continue; }
+            final String kind = o.optString("k");
+            final String name = o.optString("n");
+            final String size = o.optString("s");
+            final String type = o.optString("y");
+            final String path = o.optString("p");
+            final String content = o.optString("c");
+            final String from = o.optString("f");
+            long ms = o.optLong("t");
+            final String time = new java.text.SimpleDateFormat("MM-dd HH:mm", Locale.CHINA)
+                    .format(new java.util.Date(ms));
+
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setBackgroundResource(R.drawable.bg_card);
+            int pad = dp(12);
+            row.setPadding(pad, pad, pad, pad);
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            rlp.bottomMargin = dp(8);
+            row.setLayoutParams(rlp);
+            if (historyMultiMode && historySelected.contains(idx)) {
+                row.setBackgroundColor(0x1A54D6FF);
+            }
+
+            if (historyMultiMode) {
+                TextView chk = new TextView(this);
+                chk.setText(historySelected.contains(idx) ? "☑" : "☐");
+                chk.setTextColor(historySelected.contains(idx) ? 0xFF54D6FF : 0xFF8B9AB8);
+                chk.setTextSize(20);
+                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(dp(34),
+                        LinearLayout.LayoutParams.WRAP_CONTENT);
+                row.addView(chk, clp);
+            }
+
+            LinearLayout info = new LinearLayout(this);
+            info.setOrientation(LinearLayout.VERTICAL);
+            TextView n = new TextView(this);
+            n.setText(("text".equals(kind) ? "文本 · " : "文件 · ") + name);
+            n.setTextColor(0xFFDCE7FF);
+            n.setTextSize(13);
+            n.setSingleLine(true);
+            n.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            info.addView(n);
+            TextView meta = new TextView(this);
+            meta.setText(size + "  ·  " + (type.isEmpty() ? "未知类型" : type) + "  ·  " + time
+                    + (from.isEmpty() ? "" : "  ·  " + from));
+            meta.setTextColor(0xFF8B9AB8);
+            meta.setTextSize(11);
+            info.addView(meta);
+            row.addView(info, new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+            row.setOnClickListener(v -> {
+                if (historyMultiMode) {
+                    if (historySelected.contains(idx)) historySelected.remove(idx);
+                    else historySelected.add(idx);
+                    renderHistory();
+                    updateDeleteBar();
+                } else {
+                    if ("text".equals(kind)) {
+                        showTextViewDialog(content, from);
+                    } else {
+                        openReceivedFile(path, type);
+                    }
+                }
+            });
+            row.setOnLongClickListener(v -> {
+                if (!historyMultiMode) {
+                    historyMultiMode = true;
+                    historySelected.clear();
+                    historySelected.add(idx);
+                    transferDeleteBar.setVisibility(View.VISIBLE);
+                    renderHistory();
+                    updateDeleteBar();
+                }
+                return true;
+            });
+            transferHistoryList.addView(row);
+        }
+    }
+
+    private void openReceivedFile(String path, String type) {
+        if (path == null || path.isEmpty()) {
+            toast("此文件无可用路径");
+            return;
+        }
+        try {
+            Uri uri;
+            if (path.startsWith("content://")) {
+                uri = Uri.parse(path);
+            } else {
+                uri = androidx.core.content.FileProvider.getUriForFile(this,
+                        "com.pocketdesk.app.fileprovider", new java.io.File(path));
+            }
+            Intent it = new Intent(Intent.ACTION_VIEW);
+            it.setDataAndType(uri, type == null || type.isEmpty() ? "*/*" : type);
+            it.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(it);
+        } catch (Throwable t) {
+            toast("没有可用的应用打开该文件");
+        }
+    }
+
+    private void toggleHistoryMulti() {
+        historyMultiMode = !historyMultiMode;
+        historySelected.clear();
+        transferDeleteBar.setVisibility(historyMultiMode ? View.VISIBLE : View.GONE);
+        renderHistory();
+        updateDeleteBar();
+    }
+
+    private void cancelHistoryMulti() {
+        historyMultiMode = false;
+        historySelected.clear();
+        if (transferDeleteBar != null) transferDeleteBar.setVisibility(View.GONE);
+        if (transferHistoryList != null) renderHistory();
+    }
+
+    private void updateDeleteBar() {
+        if (transferDeleteBtn != null) {
+            transferDeleteBtn.setText("删除 (" + historySelected.size() + ")");
+        }
+    }
+
+    /** 删除选中记录：文件同时删除本地文件，文本仅删记录。 */
+    private void deleteSelectedHistory() {
+        if (historySelected.isEmpty()) {
+            toast("请先选择要删除的项目");
+            return;
+        }
+        org.json.JSONArray arr = TransferService.loadHistory(this);
+        int removedFiles = 0;
+        java.util.List<Integer> sorted = new java.util.ArrayList<>(historySelected);
+        java.util.Collections.sort(sorted, java.util.Collections.reverseOrder());
+        for (int idx : sorted) {
+            try {
+                org.json.JSONObject o = arr.getJSONObject(idx);
+                String path = o.optString("p");
+                if (!path.isEmpty() && !"text".equals(o.optString("k"))) {
+                    try {
+                        if (path.startsWith("content://")) {
+                            getContentResolver().delete(Uri.parse(path), null, null);
+                        } else {
+                            java.io.File f = new java.io.File(path);
+                            if (f.exists()) f.delete();
+                        }
+                        removedFiles++;
+                    } catch (Throwable ignore) { }
+                }
+                arr.remove(idx);
+            } catch (Throwable ignore) { }
+        }
+        TransferService.saveHistory(this, arr);
+        toast("已删除 " + historySelected.size() + " 条记录" + (removedFiles > 0 ? "（含文件）" : ""));
+        cancelHistoryMulti();
+    }
+
+    private String joinDevices(java.util.List<String> list) {
+        StringBuilder sb = new StringBuilder();
+        for (String s : list) {
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(s);
+        }
+        return sb.toString();
+    }
+
+    private java.util.List<String> splitDevices() {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        String raw = prefs.getString("transfer_devices", "");
+        if (raw == null || raw.isEmpty()) return out;
+        for (String s : raw.split("\\n")) {
+            if (!s.trim().isEmpty()) out.add(s.trim());
+        }
+        return out;
+    }
+
+    /** 渲染附近设备：圆形头像 + 名称 + 状态，点选高亮作为发送目标。 */
+    private void renderTransferDevices() {
+        transferDeviceList.removeAllViews();
+        java.util.List<String> devices = splitDevices();
+        transferDeviceEmpty.setVisibility(devices.isEmpty() ? View.VISIBLE : View.GONE);
+        for (String item : devices) {
+            int sep = item.lastIndexOf('|');
+            if (sep < 0) continue;
+            final String name = item.substring(0, sep);
+            final String addr = item.substring(sep + 1);
+            final String value = item;
+            boolean selected = item.equals(selectedTransferDevice);
+
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setBackgroundResource(R.drawable.bg_card);
+            int pad = dp(12);
+            row.setPadding(pad, pad, pad, pad);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            lp.bottomMargin = dp(8);
+            row.setLayoutParams(lp);
+
+            TextView avatar = new TextView(this);
+            avatar.setText(name.isEmpty() ? "设" : name.substring(0, 1));
+            avatar.setBackgroundResource(R.drawable.bg_avatar);
+            avatar.setGravity(Gravity.CENTER);
+            avatar.setTextColor(selected ? 0xFFFFFFFF : 0xFF54D6FF);
+            avatar.setTextSize(16);
+            avatar.setTypeface(null, Typeface.BOLD);
+            int av = dp(44);
+            row.addView(avatar, new LinearLayout.LayoutParams(av, av));
+
+            TextView t = new TextView(this);
+            t.setText(name + "\n" + addr);
+            t.setTextColor(selected ? 0xFF54D6FF : 0xFFDCE7FF);
+            t.setTextSize(13);
+            t.setLineSpacing(dp(2), 1f);
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            tlp.leftMargin = dp(12);
+            row.addView(t, tlp);
+
+            TextView mark = new TextView(this);
+            mark.setText(selected ? "✓ 已选" : "可用");
+            mark.setTextColor(selected ? 0xFF54D6FF : 0xFF8B9AB8);
+            mark.setTextSize(12);
+            row.addView(mark);
+            row.setOnClickListener(v -> {
+                if (selectedTransferDevice != null && selectedTransferDevice.equals(value)) {
+                    selectedTransferDevice = null;
+                } else {
+                    selectedTransferDevice = value;
+                }
+                renderTransferDevices();
+            });
+            transferDeviceList.addView(row);
+        }
+    }
+
+    /** 系统文件选择器：选择要发送的文件。 */
+    private void pickTransferFile() {
+        Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        try {
+            startActivityForResult(Intent.createChooser(intent, "选择要发送的文件"), REQ_TRANSFER_FILE);
+        } catch (Exception e) {
+            toast("没有可用的文件选择器");
+        }
+    }
+
+    /** 发起发送：POST /offer → 轮询 /status → 对方确认后 POST /upload。 */
+    private void sendTransferFile() {
+        if (selectedTransferDevice == null) {
+            toast("请先扫描并选择一台设备");
+            return;
+        }
+        if (pendingTransferUri == null) {
+            toast("请先选择要发送的文件");
+            return;
+        }
+        int sep = selectedTransferDevice.lastIndexOf('|');
+        String host = selectedTransferDevice.substring(sep + 1);
+        final String base = "http://" + host;
+        final Uri uri = pendingTransferUri;
+        final String name = pendingTransferName == null ? "file" : pendingTransferName;
+        final long size = pendingTransferSize;
+        final String from = deviceLabel();
+        toast("正在请求 " + name + " 的接收确认…");
+        new Thread(() -> {
+            String token = null;
+            String msg = null;
+            boolean ok = false;
+            try {
+                String offerUrl = base + "/offer?kind=file&fn=" + enc(name)
+                        + "&sz=" + enc(humanSize(size)) + "&from=" + enc(from);
+                String offerResp = http(offerUrl, null, 0L, 8000);
+                org.json.JSONObject jo = new org.json.JSONObject(offerResp);
+                token = jo.optString("token", "");
+                if (token.isEmpty()) throw new Exception("设备未返回任务号");
+
+                // 等待对方确认（最长 3 分钟）
+                long deadline = System.currentTimeMillis() + 180000;
+                int state = 0;
+                while (System.currentTimeMillis() < deadline) {
+                    String st = http(base + "/status?token=" + enc(token), null, 0L, 6000);
+                    state = new org.json.JSONObject(st).optInt("state", -1);
+                    if (state != 0) break;
+                    Thread.sleep(700);
+                }
+                if (state == -1) {
+                    msg = "对方拒绝接收或未在 3 分钟内确认";
+                } else if (state == 1) {
+                    InputStream stream = getContentResolver().openInputStream(uri);
+                    if (stream == null) throw new Exception("无法读取所选文件");
+                    String resp = http(base + "/upload?token=" + enc(token) + "&fn=" + enc(name),
+                            stream, size, 180000);
+                    org.json.JSONObject ur = new org.json.JSONObject(resp);
+                    ok = ur.optBoolean("ok", false);
+                    msg = ok ? "发送完成：" + name : "发送失败：" + ur.optString("msg", "未知错误");
+                }
+            } catch (Throwable t) {
+                msg = "发送失败：" + (t.getMessage() == null ? t.toString() : t.getMessage());
+            }
+            final boolean fOk = ok;
+            final String fMsg = msg;
+            main.post(() -> {
+                toast(fMsg == null ? "传输结束" : fMsg);
+                if (fOk) {
+                    selectedTransferDevice = null;
+                    renderTransferDevices();
+                }
+            });
+        }, "pd-transfer-send").start();
+    }
+
+    /** 投送文本：offer(kind=text) → 等确认 → upload 文本字节。 */
+    private void sendTransferText() {
+        if (selectedTransferDevice == null) {
+            toast("请先在附近设备里点选一台设备");
+            return;
+        }
+        final String text = transferTextInput.getText().toString();
+        if (text.trim().isEmpty()) {
+            toast("请输入要投送的文本");
+            return;
+        }
+        int sep = selectedTransferDevice.lastIndexOf('|');
+        final String base = "http://" + selectedTransferDevice.substring(sep + 1);
+        final String from = deviceLabel();
+        transferTextSendBtn.setEnabled(false);
+        transferTextStatus.setText("正在请求对方接收…");
+        new Thread(() -> {
+            String msg = null;
+            boolean ok = false;
+            try {
+                String offerUrl = base + "/offer?kind=text&fn=" + enc("文本")
+                        + "&sz=" + enc(text.length() + " 字") + "&from=" + enc(from);
+                String offerResp = http(offerUrl, null, 0L, 8000);
+                String token = new org.json.JSONObject(offerResp).optString("token", "");
+                if (token.isEmpty()) throw new Exception("设备未返回任务号");
+
+                long deadline = System.currentTimeMillis() + 180000;
+                int state = 0;
+                while (System.currentTimeMillis() < deadline) {
+                    String st = http(base + "/status?token=" + enc(token), null, 0L, 6000);
+                    state = new org.json.JSONObject(st).optInt("state", -1);
+                    if (state != 0) break;
+                    Thread.sleep(700);
+                }
+                if (state == -1) {
+                    msg = "对方拒绝接收或未在 3 分钟内确认";
+                } else if (state == 1) {
+                    byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
+                    String resp = http(base + "/upload?token=" + enc(token) + "&kind=text",
+                            new java.io.ByteArrayInputStream(bytes), bytes.length, 180000);
+                    ok = new org.json.JSONObject(resp).optBoolean("ok", false);
+                    msg = ok ? "文本已投送" : "投送失败";
+                }
+            } catch (Throwable t) {
+                msg = "投送失败：" + (t.getMessage() == null ? t.toString() : t.getMessage());
+            }
+            final String fMsg = msg;
+            final boolean fOk = ok;
+            main.post(() -> {
+                transferTextSendBtn.setEnabled(true);
+                transferTextStatus.setText(fMsg == null ? "已结束" : fMsg);
+                toast(fMsg == null ? "已结束" : fMsg);
+                if (fOk) {
+                    transferTextInput.setText("");
+                    showTransferHome();
+                }
+            });
+        }, "pd-transfer-text").start();
+    }
+
+    private String deviceLabel() {
+        String n = android.provider.Settings.Secure.getString(getContentResolver(), "bluetooth_name");
+        if (n == null || n.trim().isEmpty()) n = Build.MODEL;
+        return n == null ? "手机" : n;
+    }
+
+    private static String enc(String s) {
+        try { return java.net.URLEncoder.encode(s, "UTF-8"); }
+        catch (Exception e) { return s; }
+    }
+
+    private static String humanSize(long bytes) {
+        if (bytes < 1024) return bytes + " B";
+        if (bytes < 1024 * 1024) return String.format(Locale.CHINA, "%.1f KB", bytes / 1024.0);
+        return String.format(Locale.CHINA, "%.1f MB", bytes / (1024.0 * 1024.0));
+    }
+
+    /** 发送 HTTP 请求：body 为 null 时 GET，否则 POST 流式上传。 */
+    private String http(String url, InputStream body, long length, int timeout) throws Exception {
+        java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+        c.setConnectTimeout(timeout);
+        c.setReadTimeout(timeout);
+        c.setDoInput(true);
+        if (body != null) {
+            c.setRequestMethod("POST");
+            c.setDoOutput(true);
+            c.setFixedLengthStreamingMode(length > 0 ? length : 0);
+            c.setRequestProperty("Content-Type", "application/octet-stream");
+            try (OutputStream os = c.getOutputStream()) {
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = body.read(buf)) > 0) os.write(buf, 0, n);
+            } finally {
+                try { body.close(); } catch (Exception ignore) { }
+            }
+        } else {
+            c.setRequestMethod("GET");
+        }
+        int code = c.getResponseCode();
+        java.io.InputStream is = code >= 400 ? c.getErrorStream() : c.getInputStream();
+        StringBuilder sb = new StringBuilder();
+        if (is != null) {
+            java.io.BufferedReader r = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(is, StandardCharsets.UTF_8));
+            String line;
+            while ((line = r.readLine()) != null) sb.append(line);
+            r.close();
+        }
+        c.disconnect();
+        return sb.toString();
+    }
+
+    /** 前台收到 /offer 广播：弹出接收确认（AirDrop 风格卡片）。 */
+    private void showReceiveDialog(String token, String name, String size, String from, String kind) {
+        if (token == null) return;
+        boolean isText = "text".equals(kind);
+        final String fFrom = from == null || from.isEmpty() ? "未知设备" : from;
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackgroundResource(R.drawable.bg_card);
+        int p = dp(20);
+        box.setPadding(p, dp(22), p, dp(18));
+        box.setGravity(Gravity.CENTER_HORIZONTAL);
+
+        TextView avatar = new TextView(this);
+        avatar.setText(fFrom.substring(0, 1));
+        avatar.setBackgroundResource(R.drawable.bg_avatar);
+        avatar.setGravity(Gravity.CENTER);
+        avatar.setTextColor(0xFF54D6FF);
+        avatar.setTextSize(20);
+        avatar.setTypeface(null, Typeface.BOLD);
+        int av = dp(52);
+        box.addView(avatar, new LinearLayout.LayoutParams(av, av));
+
+        TextView who = new TextView(this);
+        who.setText(fFrom);
+        who.setTextColor(0xFFE9F0FF);
+        who.setTextSize(15);
+        who.setTypeface(null, Typeface.BOLD);
+        who.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        wlp.topMargin = dp(10);
+        box.addView(who, wlp);
+
+        TextView sub = new TextView(this);
+        sub.setText(isText ? "想投送一段文本给你" : "想发送一个文件给你");
+        sub.setTextColor(0xFF8B9AB8);
+        sub.setTextSize(12);
+        sub.setGravity(Gravity.CENTER);
+        box.addView(sub);
+
+        TextView body = new TextView(this);
+        body.setText(isText
+                ? ("「" + (name == null ? "文本" : name) + "」 " + (size == null ? "" : size))
+                : ((name == null ? "文件" : name) + "\n" + (size == null ? "" : size)));
+        body.setTextColor(0xFFDCE7FF);
+        body.setTextSize(14);
+        body.setGravity(Gravity.CENTER);
+        body.setLineSpacing(dp(4), 1f);
+        body.setPadding(0, dp(14), 0, 0);
+        box.addView(body, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout btns = new LinearLayout(this);
+        btns.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        blp.topMargin = dp(20);
+        btns.setLayoutParams(blp);
+        Button no = new Button(this);
+        no.setText("拒绝");
+        no.setBackgroundResource(R.drawable.btn_secondary);
+        no.setTextColor(0xFFFFFFFF);
+        no.setLayoutParams(new LinearLayout.LayoutParams(0, dp(46), 1f));
+        btns.addView(no);
+        Button yes = new Button(this);
+        yes.setText("接收");
+        yes.setBackgroundResource(R.drawable.btn_primary);
+        yes.setTextColor(0xFF07101E);
+        yes.setTypeface(null, Typeface.BOLD);
+        LinearLayout.LayoutParams ylp = new LinearLayout.LayoutParams(0, dp(46), 1f);
+        ylp.leftMargin = dp(12);
+        yes.setLayoutParams(ylp);
+        btns.addView(yes);
+        box.addView(btns);
+
+        AlertDialog dlg = new AlertDialog.Builder(this).setView(box).create();
+        styleDialogWindow(dlg);
+        no.setOnClickListener(v -> {
+            TransferService.respond(token, false);
+            dlg.dismiss();
+            toast("已拒绝接收");
+        });
+        yes.setOnClickListener(v -> {
+            TransferService.respond(token, true);
+            dlg.dismiss();
+            toast("已确认接收");
+        });
+        dlg.setOnCancelListener(d -> TransferService.respond(token, false));
+        try { dlg.show(); } catch (Throwable ignore) { }
+    }
+
+    /** 收到文本后的查看框：textarea 展示 + 复制到剪贴板。 */
+    private void showTextViewDialog(String text, String from) {
+        if (text == null) return;
+        final String fText = text;
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackgroundResource(R.drawable.bg_card);
+        int p = dp(20);
+        box.setPadding(p, dp(22), p, dp(16));
+
+        TextView title = new TextView(this);
+        title.setText("收到的文本 · " + (from == null || from.isEmpty() ? "未知设备" : from));
+        title.setTextColor(0xFF54D6FF);
+        title.setTextSize(15);
+        title.setTypeface(null, Typeface.BOLD);
+        box.addView(title);
+
+        TextView content = new TextView(this);
+        content.setText(fText);
+        content.setTextColor(0xFFDCE7FF);
+        content.setTextSize(14);
+        content.setLineSpacing(dp(4), 1f);
+        content.setTextIsSelectable(true);
+        content.setPadding(0, dp(14), 0, 0);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        clp.height = dp(280);
+        box.addView(content, clp);
+
+        Button copy = new Button(this);
+        copy.setText("复制到剪贴板");
+        copy.setBackgroundResource(R.drawable.btn_primary);
+        copy.setTextColor(0xFF07101E);
+        copy.setTypeface(null, Typeface.BOLD);
+        box.addView(copy, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(46)));
+
+        AlertDialog dlg = new AlertDialog.Builder(this).setView(box).create();
+        styleDialogWindow(dlg);
+        copy.setOnClickListener(v -> {
+            copyToClipboard(fText);
+            toast("已复制到剪贴板");
+        });
+        try { dlg.show(); } catch (Throwable ignore) { }
+    }
+
+    private void copyToClipboard(String text) {
+        try {
+            android.content.ClipboardManager cm = (android.content.ClipboardManager)
+                    getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("PocketDesk", text));
+            }
+        } catch (Throwable ignore) { }
+    }
+
+    /** 通知点击唤醒应用：解析互传参数并弹确认 / 查看文本。 */
+    private void handleTransferIntent(Intent intent) {
+        if (intent == null) return;
+        String token = intent.getStringExtra("transfer_token");
+        if (token != null) {
+            showReceiveDialog(token, intent.getStringExtra("transfer_name"),
+                    intent.getStringExtra("transfer_size"), intent.getStringExtra("transfer_from"),
+                    intent.getStringExtra("transfer_kind"));
+            intent.removeExtra("transfer_token");
+        } else if (intent.getBooleanExtra("transfer_show_text", false)) {
+            // 文本到达通知：从接收历史里取最新一条文本显示
+            intent.removeExtra("transfer_show_text");
+            String latest = latestReceivedText();
+            if (latest != null) showTextViewDialog(latest, "");
+        } else if (intent.getBooleanExtra("transfer_open", false)) {
+            showTransfer();
+        }
+    }
+
+    private String latestReceivedText() {
+        try {
+            org.json.JSONArray arr = TransferService.loadHistory(this);
+            for (int i = arr.length() - 1; i >= 0; i--) {
+                org.json.JSONObject o = arr.getJSONObject(i);
+                if ("text".equals(o.optString("k"))) return o.optString("c");
+            }
+        } catch (Throwable ignore) { }
+        return null;
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleTransferIntent(intent);
     }
 
     // ---------------- 已保存设备（首页列表） ----------------
@@ -1028,6 +1885,24 @@ public class MainActivity extends Activity {
             try {
                 org.json.JSONObject d = arr.getJSONObject(i);
                 if (!addr.equals(d.optString("a"))) out.put(d);
+            } catch (Exception ignored) { }
+        }
+        persistDevices(out);
+        renderDevices();
+    }
+
+    /** 自定义设备名称：写回 n 字段；清空则移除 n，回退到地址主机名。 */
+    private void renameDevice(String addr, String newName) {
+        org.json.JSONArray arr = loadDevices();
+        org.json.JSONArray out = new org.json.JSONArray();
+        for (int i = 0; i < arr.length(); i++) {
+            try {
+                org.json.JSONObject d = arr.getJSONObject(i);
+                if (addr.equals(d.optString("a"))) {
+                    if (TextUtils.isEmpty(newName)) d.remove("n");
+                    else d.put("n", newName.trim());
+                }
+                out.put(d);
             } catch (Exception ignored) { }
         }
         persistDevices(out);
@@ -1099,12 +1974,7 @@ public class MainActivity extends Activity {
                     probeAndConnect(java.util.Collections.singletonList(addr), true);
                 });
                 row.setOnLongClickListener(v -> {
-                    new AlertDialog.Builder(MainActivity.this)
-                            .setTitle("删除设备")
-                            .setMessage("不再保存「" + displayName + "」？\n" + addr)
-                            .setPositiveButton("删除", (dlg, w) -> removeDevice(addr))
-                            .setNegativeButton("取消", null)
-                            .show();
+                    showDeviceEditor(addr, displayName);
                     return true;
                 });
                 deviceList.addView(row);
@@ -1122,6 +1992,291 @@ public class MainActivity extends Activity {
         } catch (PackageManager.NameNotFoundException e) {
             return "0.0.0";
         }
+    }
+
+    // ---------------- 通用：深色主题确认弹窗（统一样式规范） ----------------
+
+    /**
+     * 所有自定义弹窗共用的窗口样式：透明背景、限制最大宽度（340dp，屏幕两侧留边）、
+     * 高度自适应、屏幕居中。杜绝弹窗撑满全屏。
+     */
+    private void styleDialogWindow(final AlertDialog dlg) {
+        final android.view.Window w = dlg.getWindow();
+        if (w == null) return;
+        w.setBackgroundDrawableResource(android.R.color.transparent);
+        int sideMargin = dp(32);
+        int screenW = getResources().getDisplayMetrics().widthPixels;
+        final int targetW = Math.min(dp(300), screenW - sideMargin * 2);
+        WindowManager.LayoutParams lp = w.getAttributes();
+        lp.width = targetW;
+        lp.height = WindowManager.LayoutParams.WRAP_CONTENT;
+        lp.gravity = Gravity.CENTER;
+        w.setAttributes(lp);
+        // show 后 AlertDialog 会重排布局，这里再强制一次，确保宽度/居中真正生效
+        dlg.setOnShowListener(d -> {
+            if (dlg.getWindow() != null) {
+                dlg.getWindow().setLayout(targetW, WindowManager.LayoutParams.WRAP_CONTENT);
+            }
+        });
+    }
+
+    /**
+     * 应用内统一确认弹窗样式规范：
+     * 背景 bg_card（#151f34 + #2a3859 描边 + 18dp 圆角），窗口透明；
+     * 标题 16sp 粗体 #E9F0FF，正文 14sp #B9C7E4；
+     * 次按钮 btn_secondary「取消」，主按钮 btn_primary「确定」，均深色主题。
+     * 所有需要二次确认的操作都应走这里，保证全 App 弹窗视觉一致。
+     */
+    private void confirmDialog(String title, String message,
+                               String positiveText, Runnable onPositive) {
+        confirmDialog(title, message, positiveText, "取消", onPositive, null);
+    }
+
+    private void confirmDialog(String title, String message,
+                               String positiveText, String negativeText,
+                               Runnable onPositive, Runnable onNegative) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackgroundResource(R.drawable.bg_card);
+        int p = dp(20);
+        box.setPadding(p, dp(24), p, dp(18));
+
+        TextView t = new TextView(this);
+        t.setText(title);
+        t.setTextColor(0xFFE9F0FF);
+        t.setTextSize(16);
+        t.setTypeface(null, Typeface.BOLD);
+        box.addView(t);
+
+        TextView m = new TextView(this);
+        m.setText(message);
+        m.setTextColor(0xFFB9C7E4);
+        m.setTextSize(14);
+        m.setLineSpacing(dp(3), 1f);
+        m.setPadding(0, dp(12), 0, 0);
+        box.addView(m);
+
+        LinearLayout btns = new LinearLayout(this);
+        btns.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        blp.topMargin = dp(22);
+        btns.setLayoutParams(blp);
+
+        Button neg = new Button(this);
+        neg.setText(negativeText);
+        neg.setBackgroundResource(R.drawable.btn_secondary);
+        neg.setTextColor(0xFFFFFFFF);
+        neg.setLayoutParams(new LinearLayout.LayoutParams(0, dp(46), 1f));
+        btns.addView(neg);
+
+        Button pos = new Button(this);
+        pos.setText(positiveText);
+        pos.setBackgroundResource(R.drawable.btn_primary);
+        pos.setTextColor(0xFF07101E);
+        pos.setTypeface(null, Typeface.BOLD);
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(0, dp(46), 1f);
+        plp.leftMargin = dp(12);
+        pos.setLayoutParams(plp);
+        btns.addView(pos);
+        box.addView(btns);
+
+        AlertDialog dlg = new AlertDialog.Builder(this).setView(box).create();
+        styleDialogWindow(dlg);
+        neg.setOnClickListener(v -> {
+            dlg.dismiss();
+            if (onNegative != null) onNegative.run();
+        });
+        pos.setOnClickListener(v -> {
+            dlg.dismiss();
+            if (onPositive != null) onPositive.run();
+        });
+        dlg.show();
+    }
+
+    /**
+     * 「设备设置」弹窗：长按设备卡片弹出，可自定义设备名称（写回 n 字段），
+     * 并提供二次确认删除入口。沿用统一深色卡片样式与窗口宽度规范。
+     */
+    private void showDeviceEditor(final String addr, final String currentName) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackgroundResource(R.drawable.bg_card);
+        int p = dp(20);
+        box.setPadding(p, dp(24), p, dp(18));
+
+        TextView title = new TextView(this);
+        title.setText("设备设置");
+        title.setTextColor(0xFFE9F0FF);
+        title.setTextSize(16);
+        title.setTypeface(null, Typeface.BOLD);
+        box.addView(title);
+
+        TextView sub = new TextView(this);
+        sub.setText(addr);
+        sub.setTextColor(0xFF8B9AB8);
+        sub.setTextSize(12);
+        sub.setSingleLine(true);
+        sub.setPadding(0, dp(6), 0, 0);
+        box.addView(sub);
+
+        TextView label = new TextView(this);
+        label.setText("设备名称");
+        label.setTextColor(0xFFB9C7E4);
+        label.setTextSize(13);
+        label.setPadding(0, dp(16), 0, 0);
+        box.addView(label);
+
+        final EditText input = new EditText(this);
+        input.setText(currentName == null ? "" : currentName);
+        input.setSingleLine(true);
+        input.setTextColor(0xFFE9F0FF);
+        input.setHintTextColor(0xFF6C7B98);
+        input.setHint("输入自定义名称");
+        input.setTextSize(15);
+        input.setBackgroundResource(R.drawable.bg_field);
+        int ip = dp(14);
+        input.setPadding(ip, dp(12), ip, dp(12));
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        ilp.topMargin = dp(8);
+        input.setLayoutParams(ilp);
+        box.addView(input);
+
+        LinearLayout btns = new LinearLayout(this);
+        btns.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        blp.topMargin = dp(22);
+        btns.setLayoutParams(blp);
+
+        Button del = new Button(this);
+        del.setText("删除");
+        del.setBackgroundResource(R.drawable.btn_secondary);
+        del.setTextColor(0xFFFF7A8A);
+        del.setLayoutParams(new LinearLayout.LayoutParams(0, dp(46), 1f));
+        btns.addView(del);
+
+        Button save = new Button(this);
+        save.setText("保存");
+        save.setBackgroundResource(R.drawable.btn_primary);
+        save.setTextColor(0xFF07101E);
+        save.setTypeface(null, Typeface.BOLD);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(0, dp(46), 1f);
+        slp.leftMargin = dp(12);
+        save.setLayoutParams(slp);
+        btns.addView(save);
+        box.addView(btns);
+
+        final AlertDialog dlg = new AlertDialog.Builder(this).setView(box).create();
+        styleDialogWindow(dlg);
+
+        save.setOnClickListener(v -> {
+            String nn = input.getText().toString().trim();
+            dlg.dismiss();
+            renameDevice(addr, nn);
+            toast(TextUtils.isEmpty(nn) ? "已恢复默认名称" : "已保存名称「" + nn + "」");
+        });
+        del.setOnClickListener(v -> {
+            dlg.dismiss();
+            confirmDialog("删除设备",
+                    "不再保存「" + currentName + "」？\n" + addr,
+                    "删除", () -> removeDevice(addr));
+        });
+        dlg.show();
+        // 弹窗弹出后自动聚焦名称输入框，方便直接改名
+        input.requestFocus();
+        if (dlg.getWindow() != null) {
+            dlg.getWindow().setSoftInputMode(
+                    WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE
+                            | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        }
+    }
+
+    // ---------------- 我的：缓存统计与清理 ----------------
+
+    /** 统计应用缓存大小：仅内部/外部 cache 目录，不含互传文件与历史记录。 */
+    private long cacheSizeBytes() {
+        long total = 0;
+        total += folderSize(getCacheDir());
+        File ext = getExternalCacheDir();
+        if (ext != null) total += folderSize(ext);
+        return total;
+    }
+
+    private long folderSize(File dir) {
+        if (dir == null || !dir.exists() || !dir.isDirectory()) return 0;
+        long size = 0;
+        File[] children = dir.listFiles();
+        if (children == null) return 0;
+        for (File f : children) {
+            if (f.isDirectory()) size += folderSize(f);
+            else if (f.isFile()) size += f.length();
+        }
+        return size;
+    }
+
+    private String formatBytes(long bytes) {
+        if (bytes < 1024) return bytes + " B";
+        if (bytes < 1024L * 1024) return String.format(Locale.CHINA, "%.1f KB", bytes / 1024.0);
+        if (bytes < 1024L * 1024 * 1024)
+            return String.format(Locale.CHINA, "%.1f MB", bytes / (1024.0 * 1024.0));
+        return String.format(Locale.CHINA, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0));
+    }
+
+    private void refreshCacheSize() {
+        if (cacheSizeText == null) return;
+        try {
+            cacheSizeText.setText("当前缓存 " + formatBytes(cacheSizeBytes()));
+        } catch (Throwable t) {
+            cacheSizeText.setText("当前缓存 —");
+        }
+    }
+
+    /** 清理缓存二次确认：使用系统原生 Material 风格对话框。 */
+    private void confirmClearCache() {
+        String size;
+        try {
+            size = formatBytes(cacheSizeBytes());
+        } catch (Throwable t) {
+            size = "若干";
+        }
+        confirmDialog("清理缓存",
+                "将清理应用缓存（" + size + "）\n\n"
+                        + "互传文件与接收历史不会删除，请放心清理。",
+                "清理", this::doClearCache);
+    }
+
+    /** 执行清理：仅删除 cache 目录与 WebView 缓存，绝不触碰互传文件/历史。 */
+    private void doClearCache() {
+        final long before = cacheSizeBytes();
+        try {
+            deleteContents(getCacheDir());
+            File ext = getExternalCacheDir();
+            if (ext != null) deleteContents(ext);
+            try { webView.clearCache(true); } catch (Throwable ignore) { }
+        } catch (Throwable t) {
+            // 单文件占用失败不中断整体清理
+        }
+        final long after = cacheSizeBytes();
+        toast("已清理 " + formatBytes(Math.max(0, before - after)) + " 缓存");
+        refreshCacheSize();
+    }
+
+    private void deleteContents(File dir) {
+        if (dir == null || !dir.exists() || !dir.isDirectory()) return;
+        File[] children = dir.listFiles();
+        if (children == null) return;
+        for (File f : children) deleteRecursively(f);
+    }
+
+    private void deleteRecursively(File f) {
+        if (f == null || !f.exists()) return;
+        if (f.isDirectory()) {
+            File[] children = f.listFiles();
+            if (children != null) for (File c : children) deleteRecursively(c);
+        }
+        try { f.delete(); } catch (Throwable ignore) { }
     }
 
     // ---------------- 我的：GitHub 版本检查与更新 ----------------
@@ -1364,7 +2519,7 @@ public class MainActivity extends Activity {
         final AlertDialog dlg = new AlertDialog.Builder(this)
                 .setView(box)
                 .create();
-        dlg.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
+        styleDialogWindow(dlg);
         later.setOnClickListener(v -> dlg.dismiss());
         go.setOnClickListener(v -> {
             dlg.dismiss();
@@ -1463,8 +2618,16 @@ public class MainActivity extends Activity {
                     value -> {
                         if (!"1".equals(value)) main.post(this::showHome);
                     });
-        } else if (addPanel.getVisibility() == View.VISIBLE
-                || mePanel.getVisibility() == View.VISIBLE) {
+        } else if (transferPanel.getVisibility() == View.VISIBLE) {
+            if (transferTextView.getVisibility() == View.VISIBLE
+                    || transferHistoryView.getVisibility() == View.VISIBLE) {
+                showTransferHome();
+            } else {
+                showNav("me");
+            }
+        } else if (addPanel.getVisibility() == View.VISIBLE) {
+            showHome();
+        } else if (mePanel.getVisibility() == View.VISIBLE) {
             showHome();
         } else {
             super.onBackPressed();
