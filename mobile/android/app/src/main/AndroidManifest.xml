@@ -44,6 +44,15 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <!-- 应用内更新：PackageInstaller 会话安装结果回调（只在应用内用，不导出） -->
+        <receiver
+            android:name=".InstallResultReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.pocketdesk.INSTALL_RESULT" />
+            </intent-filter>
+        </receiver>
+
         <!-- 更新包 APK 安装：通过 FileProvider 共享下载好的文件给系统安装器 -->
         <provider
             android:name="androidx.core.content.FileProvider"

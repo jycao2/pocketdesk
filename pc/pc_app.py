@@ -28,10 +28,18 @@ from server import main as srv  # noqa: E402
 CONFIG_PATH = Path.home() / ".pocketdesk" / "gui.json"
 # 安装版（Inno Setup 安装，exe 同目录有 installed.flag）才有应用内热更新；
 # 免安装版只提供「检查更新 → 打开发布页手动下载」，不做自替换。
+def app_version_short() -> str:
+    """界面展示用版本号：BETA 后缀由角标/说明承担，避免出现「v1.0.43-beta BETA」这种重复。"""
+    v = srv.APP_VERSION_LABEL
+    return v[:-5] if v.endswith("-beta") else v
+
+
 IS_INSTALLED = (Path(sys.executable).resolve().parent / "installed.flag").exists()
 ABOUT_TEXT = (
-    f"<b>PocketDesk · 掌中桌面 v{srv.APP_VERSION}</b><br>"
-    "支持局域网与公网双模式：局域网与电脑连同一 Wi-Fi 自动发现；"
+    f"<b>PocketDesk · 掌中桌面 v{app_version_short()}</b><br>"
+    + ("<span style='color:#f59e0b'>当前为本地构建的测试版（BETA），非正式发布包</span><br>"
+       if srv.IS_BETA else "")
+    + "支持局域网与公网双模式：局域网与电脑连同一 Wi-Fi 自动发现；"
     "公网经 IPv6 点对点直连，手机用流量即可访问家中电脑。<br>"
     "配对码鉴权，通信全程不经过任何外部服务器。")
 DEFAULT_CONFIG = {
@@ -150,6 +158,76 @@ class Api:
             **self.config,
         }
 
+    @staticmethod
+    def port_busy(port: int) -> bool:
+        """本机 TCP 端口是否已被监听。"""
+        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        probe.settimeout(0.35)
+        try:
+            return probe.connect_ex(("127.0.0.1", int(port))) == 0
+        finally:
+            probe.close()
+
+    @classmethod
+    def port_owner(cls, port: int) -> str:
+        """谁占着端口：'self' = 已有 PocketDesk 在跑，'other' = 其它程序，'' = 空闲。
+
+        发一个最简 GET 看首页标题即可判断，老版本实例也能认出来，不依赖新增接口。
+        """
+        if not cls.port_busy(port):
+            return ""
+        try:
+            with socket.create_connection(("127.0.0.1", int(port)), timeout=1.0) as sock:
+                sock.sendall(b"GET / HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n")
+                sock.settimeout(1.0)
+                data = b""
+                while len(data) < 8192:
+                    chunk = sock.recv(2048)
+                    if not chunk:
+                        break
+                    data += chunk
+            # 只认首页标题这个稳定特征；用裸 "PocketDesk" 会被目录列表里的
+            # PocketDesk-*.apk 文件名误伤，把「其它程序」误判成自己
+            return "self" if b"<title>PocketDesk" in data else "other"
+        except OSError:
+            return "other"
+
+    @classmethod
+    def free_port(cls, start: int = 8788, tries: int = 40) -> int:
+        """从 start 起找一个可监听的端口；全都占用时回落到 start。"""
+        first = max(1024, min(65535, int(start)))
+        for port in range(first, min(65535, first + tries) + 1):
+            if cls.port_busy(port):
+                continue
+            test = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            try:
+                test.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                test.bind(("0.0.0.0", port))
+                return port
+            except OSError:
+                continue
+            finally:
+                test.close()
+        return first
+
+    def set_port(self, port: int) -> dict:
+        """校验并保存监听端口（真正生效在下次启动服务时）。"""
+        try:
+            port = int(port)
+        except (TypeError, ValueError):
+            return {"ok": False, "message": "端口必须是数字"}
+        if not 1024 <= port <= 65535:
+            return {"ok": False, "message": "端口范围 1024-65535，请重新填写"}
+        active = int(self.server.server_address[1]) if self.server else 0
+        self.save_config(port=port)
+        if port == active:
+            return {"ok": True, "message": f"当前正在使用 {port} 端口"}
+        if self.port_busy(port):
+            who = "另一个 PocketDesk " if self.port_owner(port) == "self" else "其它程序"
+            return {"ok": True, "message": f"已保存 {port}，但该端口正被{who}占用，启动会失败"}
+        tail = "，重启服务后生效" if self.server else ""
+        return {"ok": True, "message": f"已保存，端口 {port} 可用{tail}"}
+
     def start(self, port: int = 8788) -> dict:
         if self.server:
             return {"ok": True}
@@ -157,14 +235,12 @@ class Api:
             port = int(port)
         except (TypeError, ValueError):
             return {"ok": False, "message": "端口必须是数字"}
-        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        probe.settimeout(0.4)
-        busy = probe.connect_ex(("127.0.0.1", port)) == 0
-        probe.close()
-        if busy:
-            return {"ok": False, "message": (
+        if self.port_busy(port):
+            alt = self.free_port(port + 1)
+            return {"ok": False, "port": port, "alt": alt, "message": (
                 f"端口 {port} 已被占用：可能已有一个 PocketDesk 正在运行，"
-                "或其它程序占用了该端口。请检查后在下方改一个端口再启动")}
+                f"或其它程序占用了该端口。可改用 {alt} 端口启动，"
+                "或到「设置」里手动改端口")}
         self.save_config(port=port)
         controller = srv.Controller(
             quality=int(self.config["quality"]),
@@ -391,12 +467,16 @@ class Api:
             return True
         return bool(cb(device, ip, count, total))
 
-    def confirm_pair(self, device: str, ip: str) -> bool:
-        """服务线程调用；首次配对确认，转发给界面弹窗。"""
+    def confirm_pair(self, device: str, ip: str):
+        """服务线程调用；首次配对确认，转发给界面弹窗。
+
+        返回三态：True=用户允许 / False=用户拒绝 / None=等待超时（未响应），
+        让上层能把「超时」和「主动拒绝」区分开，不再误报成用户拒绝。
+        """
         cb = self.pair_prompt_cb
         if cb is None:
             return True
-        return bool(cb(device, ip))
+        return cb(device, ip)
 
     def set_discovery(self, enabled: bool) -> dict:
         enabled = bool(enabled)
@@ -485,6 +565,8 @@ QWidget#sidebar { background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #0d1526,
 QLabel { background:transparent; }
 #brandName { font-size:18px; font-weight:700; }
 #brandSub { color:#8b9ab8; font-size:11px; }
+#betaTag { color:#1b1200; background:#f5a524; border-radius:4px;
+           padding:1px 5px; font-size:9px; font-weight:800; }
 #pageTitle { font-size:21px; font-weight:700; }
 #pageSub { color:#8b9ab8; font-size:12px; }
 #nav QPushButton { text-align:left; padding:11px 14px; border-radius:11px; color:#8b9ab8;
@@ -544,6 +626,16 @@ QPushButton#segBtn:hover { background:rgba(255,255,255,26); }
 QPushButton#segBtn:checked { color:#07101e; font-weight:700;
     background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #54d6ff,stop:1 #7c6cff);
     border:1px solid transparent; }
+QFrame#warnBox { background:rgba(246,166,35,22); border:1px solid rgba(246,166,35,90);
+                 border-radius:12px; }
+#warnTitle { color:#ffcb6b; font-size:12px; font-weight:700; }
+#warnText { color:#d6bc98; font-size:11px; }
+QPushButton#warnPrimary { color:#1b1200; font-size:11px; padding:6px 12px;
+    background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #f6a623,stop:1 #ffc46b); border:0; }
+QPushButton#warnPrimary:hover { background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #ffb740,stop:1 #ffd493); }
+QPushButton#warnGhost { color:#f0d9b5; background:rgba(246,166,35,20); font-size:11px;
+    padding:6px 12px; border:1px solid rgba(246,166,35,80); }
+QPushButton#warnGhost:hover { background:rgba(246,166,35,40); }
 QPushButton:pressed { padding-top:10px; padding-bottom:8px; }
 QPlainTextEdit { background:#080e1b; border:1px solid #24314f; border-radius:12px;
                  font-family:'Consolas',monospace; font-size:11px; color:#a9bbda; padding:8px; }
@@ -1806,7 +1898,16 @@ class MainWindow(QMainWindow):
         bv.setContentsMargins(0, 0, 0, 0)
         bv.setSpacing(0)
         bv.addWidget(self.label("PocketDesk", "brandName"))
-        bv.addWidget(self.label(f"掌中桌面 · v{srv.APP_VERSION}", "brandSub"))
+        sub_row = QHBoxLayout()
+        sub_row.setContentsMargins(0, 0, 0, 0)
+        sub_row.setSpacing(6)
+        # BETA 版本号里已经带 -beta 后缀，侧栏又有 BETA 角标，会挤成一个「-」，
+        # 所以角标存在时把后缀去掉
+        sub_row.addWidget(self.label(f"掌中桌面 · v{app_version_short()}", "brandSub"))
+        if srv.IS_BETA:
+            sub_row.addWidget(self.label("BETA", "betaTag"))
+        sub_row.addStretch(1)
+        bv.addLayout(sub_row)
         bh.addWidget(bt, 1)
         v.addWidget(brand)
 
@@ -1981,6 +2082,36 @@ class MainWindow(QMainWindow):
             mode_group.addButton(b)
             ah2.addWidget(b)
         av.addWidget(addr_head)
+        # 启动失败的可执行引导：说明占用者 + 一键换端口，不用用户自己猜怎么办
+        self.port_err = QFrame()
+        self.port_err.setObjectName("warnBox")
+        pl = QVBoxLayout(self.port_err)
+        pl.setContentsMargins(14, 12, 14, 12)
+        pl.setSpacing(7)
+        self.port_err_title = self.label("", "warnTitle")
+        pl.addWidget(self.port_err_title)
+        self.port_err_desc = self.label("", "warnText")
+        self.port_err_desc.setWordWrap(True)
+        pl.addWidget(self.port_err_desc)
+        per = QWidget()
+        plh = QHBoxLayout(per)
+        plh.setContentsMargins(0, 0, 0, 0)
+        plh.setSpacing(8)
+        self.port_alt_btn = FlatButton("换端口启动")
+        self.port_alt_btn.setObjectName("warnPrimary")
+        self.port_alt_btn.setCursor(Qt.PointingHandCursor)
+        self.port_alt_btn.clicked.connect(self.use_alt_port)
+        plh.addWidget(self.port_alt_btn)
+        self.port_cfg_btn = FlatButton("去设置改端口")
+        self.port_cfg_btn.setObjectName("warnGhost")
+        self.port_cfg_btn.setCursor(Qt.PointingHandCursor)
+        self.port_cfg_btn.clicked.connect(self.goto_port_setting)
+        plh.addWidget(self.port_cfg_btn)
+        plh.addStretch(1)
+        pl.addWidget(per)
+        self.port_err.hide()
+        self._alt_port = 0
+        av.addWidget(self.port_err)
         self.addr_hint = self.label("", "muted")
         self.addr_hint.setWordWrap(True)
         av.addWidget(self.addr_hint)
@@ -2240,10 +2371,16 @@ class MainWindow(QMainWindow):
         cl.setSpacing(0)
         cl.addWidget(self.label("服务设置", "cardTitle"))
 
-        _, h = self._setting_row(cl, "监听端口", "默认 8788。修改后需重启服务，防火墙脚本端口需同步修改")
+        _, h = self._setting_row(cl, "监听端口", "默认 8788，改完点「启动服务」生效；被占用时换一个即可")
         self.port_edit = QLineEdit("8788")
         self.port_edit.setFixedWidth(110)
+        self.port_edit.setValidator(QIntValidator(1024, 65535, self))
+        self.port_edit.setToolTip("端口范围 1024-65535；改完点「启动服务」生效")
+        self.port_edit.editingFinished.connect(self.apply_port)
         h.addWidget(self.port_edit)
+        self.port_hint = self.label("", "muted")
+        self.port_hint.hide()
+        cl.addWidget(self.port_hint)
 
         _, h = self._setting_row(cl, "局域网自动发现", "关闭后手机 App 的「自动发现电脑」将找不到本机，只能手动输入地址")
         self.discovery_check = ToggleSwitch()
@@ -2264,7 +2401,9 @@ class MainWindow(QMainWindow):
         rb.clicked.connect(self.reset_pair)
         h.addWidget(rb)
 
-        _, h = self._setting_row(cl, "防火墙", "以管理员权限放行 TCP 8788 与 UDP 8790")
+        _, h = self._setting_row(
+            cl, "防火墙",
+            "按程序放行入站规则（TCP/UDP、任意端口），换端口后无需重新放行；执行时需管理员权限")
         fw = FlatButton("放行端口")
         fw.setObjectName("ghost")
         fw.setCursor(Qt.PointingHandCursor)
@@ -2273,7 +2412,8 @@ class MainWindow(QMainWindow):
 
         _, h = self._setting_row(
             cl, "软件更新",
-            f"当前 v{srv.APP_VERSION}。"
+            f"当前 v{app_version_short()}。"
+            + ("本地构建的测试版（BETA），非正式发布包。" if srv.IS_BETA else "")
             + ("启动时自动检查新版本，确认后自动下载并替换重启（安装版）" if IS_INSTALLED
                else "免安装版：检查到新版本后会跳转发布页手动下载覆盖"))
         up = FlatButton("检查更新")
@@ -2408,6 +2548,7 @@ class MainWindow(QMainWindow):
         st = self.api.state()
         if st["running"]:
             self.api.stop()
+            self.port_err.hide()
         else:
             try:
                 port = int(self.port_edit.text())
@@ -2415,8 +2556,76 @@ class MainWindow(QMainWindow):
                 port = 8788
             result = self.api.start(port)
             if not result.get("ok"):
-                self.log_view.appendPlainText(f"[界面] 启动失败: {result.get('message')}")
+                msg = str(result.get("message") or "启动失败")
+                self.log_view.appendPlainText(f"[界面] 启动失败: {msg}")
+                if result.get("alt"):
+                    self.show_port_error(int(result.get("port", port)), int(result["alt"]))
+                else:
+                    self.port_err.hide()
+            else:
+                self.port_err.hide()
         self.refresh()
+
+    def show_port_error(self, port: int, alt: int) -> None:
+        """端口被占用时给出可执行方案：讲清谁占着，并给一键换端口按钮。"""
+        owner = self.api.port_owner(port)
+        if owner == "self":
+            self.port_err_title.setText(f"端口 {port} 已被另一个 PocketDesk 占用")
+            self.port_err_desc.setText(
+                "看起来已经有一个 PocketDesk 在运行并占着这个端口："
+                "直接切到那个窗口（或任务栏图标）继续用即可，不用重复启动。\n"
+                f"如果那是旧窗口、你想用当前这个，点「改用 {alt} 端口启动」即可，"
+                "手机端重新自动发现或扫码就能连上。")
+        else:
+            self.port_err_title.setText(f"端口 {port} 已被其它程序占用")
+            self.port_err_desc.setText(
+                "端口是电脑内部给 PocketDesk 用的通信口，换一个不影响使用。"
+                f"点「改用 {alt} 端口启动」会自动换到空闲端口；"
+                "也可以点「去设置改端口」自己指定。\n"
+                "换完后手机端重新「自动发现电脑」或重新扫码即可，旧的地址会失效。")
+        self._alt_port = int(alt)
+        self.port_alt_btn.setText(f"改用 {alt} 端口启动")
+        self.port_err.show()
+
+    def use_alt_port(self) -> None:
+        """一键改用空闲端口启动服务。"""
+        port = int(getattr(self, "_alt_port", 0) or 0)
+        if not port:
+            return
+        result = self.api.start(port)
+        if result.get("ok"):
+            self.port_err.hide()
+            srv.log(f"已改用 {port} 端口启动服务")
+            Toast(self, f"✓ 已换到 {port} 端口启动").popup()
+        else:
+            alt = int(result.get("alt") or self.api.free_port(port + 1))
+            self.log_view.appendPlainText(f"[界面] 启动失败: {result.get('message')}")
+            self.show_port_error(port, alt)
+        self.refresh()
+
+    def goto_port_setting(self) -> None:
+        """跳到设置页并聚焦端口输入框。"""
+        self.navigate("settings")
+        self.port_edit.setFocus()
+        self.port_edit.selectAll()
+
+    def apply_port(self) -> None:
+        """手动改端口：即时校验并写入配置，给出可用性提示。"""
+        text = self.port_edit.text().strip()
+        try:
+            port = int(text)
+        except ValueError:
+            port = int(self.api.config.get("port", 8788))
+            self.port_edit.setText(str(port))
+            return
+        result = self.api.set_port(port)
+        self.port_hint.setText(str(result.get("message", "")))
+        self.port_hint.setStyleSheet(
+            "color:#fb7185;font-size:11px;" if not result.get("ok") or "占用" in str(result.get("message"))
+            else "color:#4ade80;font-size:11px;")
+        self.port_hint.show()
+        if result.get("ok"):
+            self.port_err.hide()
 
     def _select_addr(self, url: str) -> None:
         """点击地址行：二维码跟随切换，选中项高亮。"""
@@ -2721,18 +2930,18 @@ class MainWindow(QMainWindow):
         return dlg.exec() == QDialog.Accepted
 
     # ---------- 首次配对确认 ----------
-    def on_pair_prompt(self, device: str, ip: str) -> bool:
-        """服务线程入口：发信号到界面线程弹窗，60 秒超时自动拒绝。"""
-        payload = {"device": device, "ip": ip, "ev": threading.Event(), "result": [False]}
+    def on_pair_prompt(self, device: str, ip: str):
+        """服务线程入口：发信号到界面线程弹窗，超时返回 None（区别于用户点拒绝）。"""
+        payload = {"device": device, "ip": ip, "ev": threading.Event(), "result": [None]}
         self.pairAsk.emit(payload)
-        if not payload["ev"].wait(60):
-            srv.log("!! 配对确认超时（60 秒），已自动拒绝")
-            return False
+        if not payload["ev"].wait(90):
+            srv.log("!! 配对确认超时（90 秒），本次配对未确认")
+            return None
         return payload["result"][0]
 
     def show_pair_ask(self, payload: dict) -> None:
         accepted = self._pair_dialog(payload)
-        payload["result"][0] = accepted
+        payload["result"][0] = accepted      # True / False / None(超时)
         payload["ev"].set()
 
     def _pair_dialog(self, p: dict) -> bool:
@@ -2781,9 +2990,18 @@ class MainWindow(QMainWindow):
         h.addWidget(no)
         h.addWidget(yes)
         v.addLayout(h)
-        QTimer.singleShot(60_000, dlg.reject)
+        timed_out = [False]
+
+        def _on_timeout() -> None:
+            timed_out[0] = True
+            dlg.reject()
+
+        QTimer.singleShot(90_000, _on_timeout)
         dlg.activateWindow()
-        return dlg.exec() == QDialog.Accepted
+        res = dlg.exec()
+        if timed_out[0]:
+            return None                     # 超时自动关闭，不等于用户拒绝
+        return res == QDialog.Accepted
 
     def toggle_input(self, on: bool) -> None:
         self.api.set_enabled(on)
@@ -2992,6 +3210,8 @@ class MainWindow(QMainWindow):
         self.permission_switch.setChecked(bool(s["enabled"]))
         if not self.port_edit.hasFocus():
             self.port_edit.setText(str(s["port"]))
+        if s["running"]:
+            self.port_err.hide()
 
         # 设置页状态同步（业务只监听 clicked，setChecked 仅驱动开关动画）
         self.discovery_check.setChecked(bool(s["discovery"]))
@@ -3173,6 +3393,9 @@ def main() -> None:
         result = api.start(int(api.config["port"]))
         if not result.get("ok"):
             srv.log("自动启动失败: " + str(result.get("message")))
+            # 自动启动也会失败（典型是上次没退干净、端口被占），同样给出一键引导
+            if result.get("alt"):
+                win.show_port_error(int(result.get("port", api.config["port"])), int(result["alt"]))
         win.refresh()
     sys.exit(app.exec())
 

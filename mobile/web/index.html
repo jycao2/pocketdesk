@@ -20,7 +20,11 @@
 html,body{margin:0;padding:0;height:100%;background:var(--bg);color:var(--text);
   font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",system-ui,sans-serif;
   overscroll-behavior:none}
-body{position:fixed;top:0;left:0;right:0;bottom:0;overflow:hidden}
+/* 全局禁止长按选中文字（安卓会弹「复制/分享/全选」，与长按手势冲突）；
+   输入框单独放开，仍可正常选中编辑 */
+body{position:fixed;top:0;left:0;right:0;bottom:0;overflow:hidden;
+  -webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+input,textarea{-webkit-user-select:text;user-select:text}
 button,input,select{font:inherit;color:inherit}
 button{border:0;background:none;cursor:pointer}
 .app{height:100%;display:flex;flex-direction:column;padding:calc(env(safe-area-inset-top) + 10px) 14px calc(env(safe-area-inset-bottom) + 10px)}
@@ -30,8 +34,10 @@ header{display:flex;align-items:center;gap:10px;margin-bottom:12px;flex:0 0 auto
   display:grid;place-items:center;border:1px solid var(--line);flex:0 0 auto}
 .logo svg{width:22px;height:22px}
 .brand{flex:1;min-width:0}
-.brand h1{font-size:16px;margin:0;font-weight:700;letter-spacing:.3px}
-.brand p{font-size:10px;margin:2px 0 0;color:var(--muted);letter-spacing:.5px}
+.brand h1{font-size:16px;margin:0;font-weight:700;letter-spacing:.3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* 电脑名过长时截断显示（完整名在「我的」主页可见），避免把状态胶囊挤出去 */
+.brand p{font-size:10px;margin:2px 0 0;color:var(--muted);letter-spacing:.5px;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .status{display:flex;align-items:center;gap:6px;padding:6px 10px;border-radius:999px;
   background:var(--surface);border:1px solid var(--line);font-size:11px;white-space:nowrap}
 .dot{width:7px;height:7px;border-radius:50%;background:var(--bad);box-shadow:0 0 8px var(--bad)}
@@ -117,8 +123,51 @@ section.active{display:block}
 .act svg{width:20px;height:20px;stroke:var(--accent);fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 .act img.pico{width:24px;height:24px;object-fit:contain;border-radius:5px}
 .act:active{transform:scale(.94);border-color:var(--accent);background:#243354}
+.act.pressing{transform:scale(.94);border-color:var(--accent);background:#243354}
 .act.is-stop{color:var(--bad)}
 .act.is-stop svg{stroke:var(--bad)}
+/* 会断连的操作（锁屏/关机/休眠）用暖色图标提示风险 */
+.act.risky svg{stroke:#ffb072}
+.act.risky span{color:#ffcf9e}
+.act .badge{position:absolute;top:6px;right:7px;width:5px;height:5px;border-radius:50%;background:#ffb072}
+.act{position:relative}
+.act-hint{font-size:10.5px;color:var(--muted);text-align:center;margin:10px 0 0;line-height:1.6}
+
+/* 长按替换面板 / 二次确认（与配对面板同风格） */
+.sheet{position:fixed;left:0;right:0;bottom:0;z-index:45;background:#101a2e;border-top:1px solid var(--line);
+  border-radius:22px 22px 0 0;padding:18px 18px calc(env(safe-area-inset-bottom) + 18px);
+  transform:translateY(102%);transition:transform .26s cubic-bezier(.3,.9,.3,1);
+  box-shadow:0 -14px 44px rgba(0,0,0,.55);max-height:82%;display:flex;flex-direction:column}
+.sheet.open{transform:translateY(0)}
+.sheet-mask{position:fixed;inset:0;z-index:44;background:rgba(5,9,18,.66);opacity:0;pointer-events:none;transition:.2s}
+.sheet-mask.open{opacity:1;pointer-events:auto}
+.sheet-grip{width:38px;height:4px;border-radius:2px;background:#33456b;margin:0 auto 14px}
+.sheet h3{font-size:15px;margin:0 0 4px;text-align:center}
+.sheet .sub{font-size:11.5px;color:var(--muted);text-align:center;margin:0 0 14px}
+.sheet .pick-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:9px;overflow:auto;
+  padding:2px 2px 6px;-webkit-overflow-scrolling:touch}
+.sheet .pick{display:flex;flex-direction:column;align-items:center;gap:6px;padding:12px 4px;
+  border-radius:14px;background:var(--surface2);border:1px solid var(--line);font-size:11px}
+.sheet .pick:active{transform:scale(.95);border-color:var(--accent)}
+.sheet .pick svg{width:19px;height:19px;stroke:var(--accent);fill:none;stroke-width:1.7;
+  stroke-linecap:round;stroke-linejoin:round}
+.sheet .pick.risky svg{stroke:#ffb072}
+.sheet .pick.cur{opacity:.32;pointer-events:none}
+.sheet .row{display:flex;gap:10px;margin-top:12px}
+.sheet .row .btn{flex:1;min-height:44px}
+.ask{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%) scale(.94);z-index:46;
+  width:min(320px,88vw);background:var(--surface);border:1px solid var(--line);border-radius:20px;
+  padding:22px 20px 16px;opacity:0;pointer-events:none;transition:.18s;
+  box-shadow:0 22px 60px rgba(0,0,0,.6)}
+.ask.open{opacity:1;pointer-events:auto;transform:translate(-50%,-50%) scale(1)}
+.ask .ico{width:44px;height:44px;border-radius:14px;margin:0 auto 12px;display:grid;place-items:center;
+  background:rgba(255,176,114,.14);border:1px solid rgba(255,176,114,.4)}
+.ask .ico svg{width:22px;height:22px;stroke:#ffb072;fill:none;stroke-width:1.7;stroke-linecap:round}
+.ask h3{font-size:16px;margin:0 0 8px;text-align:center}
+.ask p{font-size:12.5px;color:#b9c7e4;line-height:1.7;margin:0 0 16px;text-align:center}
+.ask .row{display:flex;gap:10px}
+.ask .row .btn{flex:1;min-height:44px}
+.ask .btn.warn{background:linear-gradient(135deg,#ff9a5b,#f4664f);color:#1b0d05;font-weight:700}
 
 /* 屏幕 */
 .screen-tools{display:flex;gap:10px;align-items:center;margin-bottom:10px}
@@ -280,6 +329,18 @@ svg.hide{display:none}
   <symbol id="i-volume" viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9zM17 9a4 4 0 010 6"/></symbol>
   <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4l13 8-13 8z"/></symbol>
   <symbol id="i-desktop" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4M2 12h20"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="4" width="8" height="7" rx="1.6"/><rect x="13" y="4" width="8" height="7" rx="1.6"/><rect x="3" y="13" width="8" height="7" rx="1.6"/><rect x="13" y="13" width="8" height="7" rx="1.6"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M9 5v14M15 5v14"/></symbol>
+  <symbol id="i-next" viewBox="0 0 24 24"><path d="M6 5.5v13l9-6.5z"/><path d="M18 5v14"/></symbol>
+  <symbol id="i-prev" viewBox="0 0 24 24"><path d="M18 5.5v13L9 12z"/><path d="M6 5v14"/></symbol>
+  <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3v8"/><path d="M7.2 6.3a7.4 7.4 0 1010.6 0"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.5 14.6A8.6 8.6 0 019.4 3.5a8.7 8.7 0 1011.1 11.1z"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.4 15.4L21 21"/></symbol>
+  <symbol id="i-shot" viewBox="0 0 24 24"><path d="M3 8.5h4L8.5 6h7L17 8.5h4V19H3z"/><circle cx="12" cy="13.2" r="3.2"/></symbol>
+  <symbol id="i-mute" viewBox="0 0 24 24"><path d="M4 9.5v5h3.6L13 18.5v-13L7.6 9.5z"/><path d="M16.5 9.5l5 5M21.5 9.5l-5 5"/></symbol>
+  <symbol id="i-volup" viewBox="0 0 24 24"><path d="M4 9.5v5h3.6L13 18.5v-13L7.6 9.5z"/><path d="M16.5 9.7a3.4 3.4 0 010 4.6M19 7.2a7 7 0 010 9.6"/></symbol>
+  <symbol id="i-voldown" viewBox="0 0 24 24"><path d="M4 9.5v5h3.6L13 18.5v-13L7.6 9.5z"/><path d="M17 12h4"/></symbol>
+  <symbol id="i-windows" viewBox="0 0 24 24"><rect x="3" y="4.5" width="8" height="6.5" rx="1.6"/><rect x="13" y="13" width="8" height="6.5" rx="1.6"/><path d="M13 4.5h8M3 19.5h8"/></symbol>
 </svg>
 
 <div class="app">
@@ -348,6 +409,7 @@ svg.hide{display:none}
           <button class="btn" id="dpadToggle">显示方向遥控</button>
         </div>
         <div class="action-grid" id="actionGrid"></div>
+        <p class="act-hint">长按任意按钮可替换成其他操作</p>
       </div>
       <div class="card" id="dpadCard" style="display:none">
         <h2>方向遥控</h2>
@@ -419,7 +481,9 @@ svg.hide{display:none}
   </main>
 </div>
 
-<div class="overlay" id="pairOverlay">
+<!-- 默认隐藏：配对面板由脚本在「确实需要配对」时才显示，
+     否则刷新时会先闪一下输入配对码的界面 -->
+<div class="overlay hidden" id="pairOverlay">
   <div class="panel">
     <div class="mark"><svg><use href="#i-lock"/></svg></div>
     <h2>连接你的电脑</h2>
@@ -456,6 +520,31 @@ svg.hide{display:none}
   </div>
 </div>
 
+<!-- 长按替换快捷操作：底部上滑面板，只能换成「与当前不同」的操作 -->
+<div class="sheet-mask" id="pickMask"></div>
+<div class="sheet" id="pickSheet">
+  <div class="sheet-grip"></div>
+  <h3>替换快捷操作</h3>
+  <p class="sub" id="pickSub"></p>
+  <div class="pick-grid" id="pickGrid"></div>
+  <div class="row">
+    <button class="btn" id="pickReset">恢复默认</button>
+    <button class="btn primary" id="pickCancel">取消</button>
+  </div>
+</div>
+
+<!-- 危险操作二次确认：锁屏 / 关机 / 休眠 会让控制断开 -->
+<div class="sheet-mask" id="askMask"></div>
+<div class="ask" id="askBox">
+  <div class="ico"><svg><use href="#i-power"/></svg></div>
+  <h3 id="askTitle">确认操作</h3>
+  <p id="askText"></p>
+  <div class="row">
+    <button class="btn" id="askCancel">取消</button>
+    <button class="btn warn" id="askOk">确定</button>
+  </div>
+</div>
+
 <div class="toast" id="toast"></div>
 
 <script>
@@ -470,7 +559,8 @@ svg.hide{display:none}
     ws: null, connected: false, latency: 0, pingTimer: null, reconnectTimer: null,
     sens: parseFloat(localStorage.getItem('pocketdesk_sens') || '1'),
     auto: false, tab: savedTab, mods: {}, dragging: false,
-    fs: false, rot: 'landscape', zoom: {scale:1, x:0, y:0}, res: 1080
+    fs: false, rot: 'landscape', zoom: {scale:1, x:0, y:0}, res: 1080,
+    quietUntil: 0, quietTimer: null
   };
 
   function vibrate(ms){ try{ if(navigator.vibrate) navigator.vibrate(ms||8); }catch(e){} }
@@ -578,6 +668,11 @@ svg.hide{display:none}
     ws.onclose=function(){
       state.connected=false;
       if(state.ws===ws){
+        // 刚发过关机/休眠，电脑已按指令离线：不重连，避免一直闪「重连中」
+        if(state.quietUntil && Date.now()<state.quietUntil){
+          setStatus('wait','电脑已离线');
+          return;
+        }
         setStatus('wait','重连中');
         fetch('/api/check?token='+encodeURIComponent(state.token)).then(function(r){
           if(!r.ok){ state.token=''; localStorage.removeItem('pocketdesk_token'); showPair(); }
@@ -652,6 +747,7 @@ svg.hide{display:none}
         .then(function(d){
           if(d.state==='approved' && d.token){ stop(); done(); finish(d.token); return; }
           if(d.state==='denied'){ stop(); done(); $('#pairErr').textContent='电脑端已拒绝本次配对'; return; }
+          if(d.state==='timeout'){ stop(); done(); $('#pairErr').textContent='电脑端未及时确认，请重试'; return; }
           if(d.state==='expired'){ stop(); done(); $('#pairErr').textContent='配对请求已过期，请重试'; return; }
           if(Date.now()-start>95000){ stop(); done(); $('#pairErr').textContent='等待电脑端确认超时，请重试'; return; }
           timer=setTimeout(tick, 1200);
@@ -810,27 +906,186 @@ svg.hide{display:none}
   $('#sendText').addEventListener('click',function(){submitText(false)});
   $('#sendTextEnter').addEventListener('click',function(){submitText(true)});
 
-  /* ---------- 快捷操作 ---------- */
-  var acts=[
-    ['lock','锁屏','#i-lock'],['desktop','显示桌面','#i-desktop'],['taskview','任务视图','#i-screen'],
-    ['taskmgr','任务管理器','#i-task'],['alt_tab','切换窗口','#i-bolt'],['screenshot','截屏','#i-screen'],
-    ['mute','静音','#i-volume'],['volup','音量+','#i-volume'],['voldown','音量-','#i-volume'],
-    ['playpause','播放/暂停','#i-play'],['next','下一曲','#i-play'],['prev','上一曲','#i-play']
+  /* ---------- 快捷操作（长按可替换成本库里的其他操作，配置存本地） ---------- */
+  /* [id, 名称, 图标, 会断连需二次确认] */
+  var ACT_LIB=[
+    ['lock','锁屏','#i-lock',1],
+    ['desktop','显示桌面','#i-desktop'],
+    ['taskview','任务视图','#i-grid'],
+    ['taskmgr','任务管理器','#i-task'],
+    ['alt_tab','切换窗口','#i-windows'],
+    ['screenshot','截屏','#i-shot'],
+    ['mute','静音','#i-mute'],
+    ['volup','音量+','#i-volup'],
+    ['voldown','音量-','#i-voldown'],
+    ['shutdown','关机','#i-power',1],
+    ['sleep','休眠','#i-moon',1],
+    ['search','搜索','#i-search'],
+    ['playpause','播放/暂停','#i-play'],
+    ['next','下一曲','#i-next'],
+    ['prev','上一曲','#i-prev']
   ];
-  var ag=$('#actionGrid');
-  acts.forEach(function(a){
-    var b=document.createElement('button');
-    b.className='act'; b.innerHTML='<svg><use href="'+a[2]+'"/></svg><span>'+a[1]+'</span>';
-    b.addEventListener('click',function(){
-      if(a[0]==='screenshot'){ takeScreenshot(); return; }
-      if(!send({t:'action',name:a[0]})) return;
-      vibrate(12);
-      if(a[0]==='taskview' && dpadCard.style.display==='none'){
-        setDpad(true); toast('已打开方向遥控：选窗口后按 OK');
-      }
+  /* 默认 12 格：锁屏/关机/休眠 三个「会断连」的放第一行，其余按常用度排列 */
+  var ACT_DEFAULT=['lock','shutdown','sleep',
+                   'desktop','taskview','taskmgr',
+                   'alt_tab','screenshot','search',
+                   'mute','volup','voldown'];
+  var ACT_KEY='pocketdesk_acts_v3';
+  function actDef(id){
+    for(var i=0;i<ACT_LIB.length;i++) if(ACT_LIB[i][0]===id) return ACT_LIB[i];
+    return null;
+  }
+  function loadActs(){
+    var saved=null;
+    try{ saved=JSON.parse(localStorage.getItem(ACT_KEY)||'null'); }catch(e){}
+    var out=[];
+    if(saved && saved.length){
+      saved.forEach(function(id){ if(actDef(id) && out.indexOf(id)<0) out.push(id); });
+    }
+    // 补齐到 12 格：先用默认顺序，再用库里剩下的（老配置或库升级都不会缺格）
+    ACT_DEFAULT.concat(ACT_LIB.map(function(a){return a[0]})).forEach(function(id){
+      if(out.length<12 && out.indexOf(id)<0 && actDef(id)) out.push(id);
     });
-    ag.appendChild(b);
+    return out.slice(0,12);
+  }
+  var acts=loadActs();
+  function saveActs(){ try{ localStorage.setItem(ACT_KEY,JSON.stringify(acts)); }catch(e){} }
+
+  var RISK_TEXT={
+    lock:'电脑会立刻锁屏。\n锁定后远程画面停在锁屏界面、鼠标键盘不再生效，直到你在电脑上解锁。',
+    shutdown:'电脑会立刻关机。\n关机后手机与电脑断开，需要你手动开机才能再次连接。',
+    sleep:'电脑会进入休眠。\n休眠后连接会断开，需要你手动唤醒电脑。'
+  };
+  function runAct(id){
+    var d=actDef(id); if(!d) return;
+    if(id==='screenshot'){ takeScreenshot(); return; }
+    if(d[3]){
+      askConfirm('确认'+d[1]+'？', RISK_TEXT[id]||'该操作会让电脑断开连接。',
+                 '确定'+d[1], function(){ doAct(id); });
+      return;
+    }
+    doAct(id);
+  }
+  function doAct(id){
+    if(!send({t:'action',name:id})) return;
+    vibrate(12);
+    if(id==='shutdown'||id==='sleep'){
+      // 电脑马上离线：先停掉重连，避免满屏「重连中」
+      state.quietUntil=Date.now()+120000;
+      setStatus('wait', id==='shutdown'?'已关机':'已休眠');
+      toast(id==='shutdown'?'已发送关机指令，电脑即将关闭':'已发送休眠指令，电脑即将休眠');
+      clearTimeout(state.reconnectTimer);
+      clearTimeout(state.quietTimer);
+      state.quietTimer=setTimeout(function(){
+        state.quietUntil=0;
+        if(state.token && !state.connected) connect();
+      },90000);
+      return;
+    }
+    if(id==='lock'){ toast('已发送锁屏指令，解锁后恢复控制'); return; }
+    if(id==='taskview' && dpadCard.style.display==='none'){
+      setDpad(true); toast('已打开方向遥控：选窗口后按 OK');
+    }
+  }
+
+  /* 长按面板：底部上滑，只能换成与当前不同的操作 */
+  var pickMask=$('#pickMask'), pickSheet=$('#pickSheet'), pickGrid=$('#pickGrid'),
+      pickIdx=-1, pickOpenAt=0;
+  function openPicker(idx){
+    pickIdx=idx;
+    pickOpenAt=Date.now();
+    var cur=acts[idx], cd=actDef(cur);
+    $('#pickSub').textContent='第 '+(idx+1)+' 个 · 当前「'+(cd?cd[1]:'')+'」';
+    pickGrid.innerHTML='';
+    ACT_LIB.forEach(function(d){
+      var b=document.createElement('button');
+      b.className='pick'+(d[3]?' risky':'')+(d[0]===cur?' cur':'');
+      b.innerHTML='<svg><use href="'+d[2]+'"/></svg><span>'+d[1]+'</span>';
+      b.addEventListener('click',function(){
+        // 面板刚弹出时手指还没抬起，松手会直接点到面板第一项：短暂屏蔽
+        if(Date.now()-pickOpenAt<450) return;
+        if(d[0]===acts[pickIdx]) return;      // 不能替换成同一个操作
+        acts[pickIdx]=d[0]; saveActs(); renderActs(); closePicker();
+        toast('已替换为「'+d[1]+'」'); vibrate(15);
+      });
+      pickGrid.appendChild(b);
+    });
+    pickMask.classList.add('open'); pickSheet.classList.add('open');
+  }
+  function closePicker(){ pickMask.classList.remove('open'); pickSheet.classList.remove('open'); }
+  pickMask.addEventListener('click',function(){
+    if(Date.now()-pickOpenAt<450) return;   // 同上：防长按松手误触
+    closePicker();
   });
+  $('#pickCancel').addEventListener('click',closePicker);
+  $('#pickReset').addEventListener('click',function(){
+    acts=ACT_DEFAULT.slice(); saveActs(); renderActs(); closePicker();
+    toast('已恢复默认快捷操作');
+  });
+
+  /* 二次确认弹窗（危险操作专用） */
+  var askMask=$('#askMask'), askBox=$('#askBox'), askOkCb=null, askOpenAt=0;
+  function askConfirm(title,text,okText,onOk){
+    $('#askTitle').textContent=title;
+    $('#askText').textContent=text;
+    $('#askOk').textContent=okText||'确定';
+    askOkCb=onOk;
+    askOpenAt=Date.now();
+    askMask.classList.add('open'); askBox.classList.add('open');
+  }
+  function closeAsk(){ askMask.classList.remove('open'); askBox.classList.remove('open'); askOkCb=null; }
+  askMask.addEventListener('click',function(){
+    if(Date.now()-askOpenAt<400) return;   // 触发它的那次点击还没结束，忽略
+    closeAsk();
+  });
+  $('#askCancel').addEventListener('click',function(){
+    if(Date.now()-askOpenAt<400) return;
+    closeAsk();
+  });
+  $('#askOk').addEventListener('click',function(){
+    if(Date.now()-askOpenAt<400) return;
+    var cb=askOkCb; closeAsk(); if(cb) cb();
+  });
+
+  var ag=$('#actionGrid');
+  function renderActs(){
+    ag.innerHTML='';
+    acts.forEach(function(id,idx){
+      var d=actDef(id); if(!d) return;
+      var b=document.createElement('button');
+      b.className='act'+(d[3]?' risky':'');
+      b.innerHTML='<svg><use href="'+d[2]+'"/></svg><span>'+d[1]+'</span>';
+      var timer=null, fired=false, down=false;
+      var cancel=function(){
+        if(timer){ clearTimeout(timer); timer=null; }
+        b.classList.remove('pressing');
+        down=false;
+      };
+      b.addEventListener('pointerdown',function(e){
+        down=true; fired=false; b.classList.add('pressing');
+        clearTimeout(timer);
+        timer=setTimeout(function(){
+          timer=null; fired=true; b.classList.remove('pressing');
+          vibrate(25); openPicker(idx);
+        },480);
+      });
+      // 直接在抬起时判定：短按=执行，长按已弹出面板。不依赖 click，
+      // 部分 WebView 在 pointerdown 里改了样式后不会派发 click。
+      b.addEventListener('pointerup',function(){
+        if(!down) return;
+        var longPressed=fired;
+        cancel();
+        if(!longPressed) runAct(id);
+      });
+      ['pointercancel','pointerleave'].forEach(function(ev){
+        b.addEventListener(ev,cancel);
+      });
+      b.addEventListener('contextmenu',function(e){ e.preventDefault(); });
+      b.addEventListener('click',function(e){ e.preventDefault(); });
+      ag.appendChild(b);
+    });
+  }
+  renderActs();
   $$('[data-open]').forEach(function(b){
     b.addEventListener('click',function(){ if(send({t:'action',name:b.getAttribute('data-open')})) vibrate(12); });
   });

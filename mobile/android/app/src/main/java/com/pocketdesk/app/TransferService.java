@@ -54,6 +54,9 @@ public class TransferService extends Service {
     private static final ConcurrentHashMap<String, Integer> decisions = new ConcurrentHashMap<>();
     /** token -> 传输元数据（kind/fn/sz/from），confirm 后 upload 时用。 */
     private static final ConcurrentHashMap<String, String[]> offers = new ConcurrentHashMap<>();
+    /** 还没被确认的 token：用户离开应用时统一回绝，避免发送方干等 3 分钟。 */
+    private static final java.util.Set<String> pending =
+            java.util.Collections.newSetFromMap(new ConcurrentHashMap<String, Boolean>());
     private static final AtomicInteger tokenSeq = new AtomicInteger(1);
 
     static final String PREFS = "pocketdesk_transfer";
@@ -61,7 +64,22 @@ public class TransferService extends Service {
 
     /** 接收方点击「接收 / 拒绝」后调用，供 HTTP 轮询线程读取结果。 */
     static void respond(String token, boolean accept) {
-        if (token != null) decisions.put(token, accept ? 1 : -1);
+        if (token != null) {
+            Logs.i("Transfer", "本机" + (accept ? "接受" : "拒绝") + "接收请求 token=" + token);
+            decisions.put(token, accept ? 1 : -1);
+            pending.remove(token);
+        }
+    }
+
+    /** 一次性回绝所有还没确认的请求（离开应用/退出互传页时调用）。 */
+    static void rejectAllPending() {
+        int n = 0;
+        for (String t : new java.util.ArrayList<>(pending)) {
+            decisions.put(t, -1);
+            pending.remove(t);
+            n++;
+        }
+        if (n > 0) Logs.i("Transfer", "离开互传界面，回绝 " + n + " 个未确认请求");
     }
 
     /** 读取接收历史（JSON 数组）：{k:text|file, n:名称, s:大小, t:时间, y:类型, p:路径, c:文本, f:来源}。 */
@@ -105,10 +123,14 @@ public class TransferService extends Service {
     private DatagramSocket udpSocket;
     private ServerSocket httpServer;
     private ExecutorService pool;
+    /** UDP 绑定失败时每秒重试，日志限流：最多每分钟记一条，避免刷爆日志。 */
+    private long lastUdpErrLog = 0;
 
     @Override
     public void onCreate() {
         super.onCreate();
+        Logs.init(this);
+        Logs.i("Service", "互传服务启动（UDP " + DISCOVERY_PORT + " / HTTP " + HTTP_PORT + "）");
         startAsForeground();
         running = true;
         pool = Executors.newCachedThreadPool();
@@ -123,6 +145,7 @@ public class TransferService extends Service {
 
     @Override
     public void onDestroy() {
+        Logs.i("Service", "互传服务停止");
         running = false;
         if (udpSocket != null) udpSocket.close();
         if (httpServer != null) {
@@ -280,19 +303,22 @@ public class TransferService extends Service {
         } catch (Throwable ignore) { }
     }
 
-    /** 按 UTF-8 读取 body 为文本。 */
+    /** 按 UTF-8 读取 body 为文本；读到的字节数与声明长度不符（对方中途断开）返回 null。 */
     private static String readText(InputStream in, int length) {
         try {
             java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
             byte[] buf = new byte[16384];
             int remain = length > 0 ? length : Integer.MAX_VALUE;
+            int got = 0;
             while (remain > 0) {
                 int want = Math.min(buf.length, remain);
                 int n = in.read(buf, 0, want);
                 if (n < 0) break;
                 bos.write(buf, 0, n);
                 remain -= n;
+                got += n;
             }
+            if (length > 0 && got != length) return null;   // 半截数据不算成功
             return new String(bos.toByteArray(), StandardCharsets.UTF_8);
         } catch (Throwable t) {
             return null;
@@ -316,21 +342,44 @@ public class TransferService extends Service {
     }
 
     private void udpLoop() {
-        try {
-            udpSocket = new DatagramSocket(DISCOVERY_PORT);
-            udpSocket.setBroadcast(true);
-            byte[] buf = new byte[1024];
-            while (running) {
-                DatagramPacket req = new DatagramPacket(buf, buf.length);
-                udpSocket.receive(req);
-                String msg = new String(req.getData(), 0, req.getLength(), StandardCharsets.UTF_8).trim();
-                if (!DISCOVER_MAGIC.equals(msg)) continue;
-                String json = "{\"n\":\"" + deviceName() + "\",\"p\":" + HTTP_PORT + "}";
-                byte[] out = json.getBytes(StandardCharsets.UTF_8);
-                udpSocket.send(new DatagramPacket(out, out.length, req.getAddress(), req.getPort()));
+        byte[] buf = new byte[1024];
+        // 绑定失败（端口被占/网络切换）不要一死了之：隔两秒重试，
+        // 否则本机会永远「扫得到别人、别人扫不到我」，表现为单向不可见。
+        while (running) {
+            DatagramSocket sock = null;
+            try {
+                sock = new DatagramSocket(null);
+                sock.setReuseAddress(true);
+                sock.bind(new InetSocketAddress(DISCOVERY_PORT));
+                sock.setBroadcast(true);
+                udpSocket = sock;
+                while (running) {
+                    DatagramPacket req = new DatagramPacket(buf, buf.length);
+                    sock.receive(req);
+                    String msg = new String(req.getData(), 0, req.getLength(),
+                            StandardCharsets.UTF_8).trim();
+                    if (!DISCOVER_MAGIC.equals(msg)) continue;
+                    String json = "{\"n\":\"" + deviceName() + "\",\"p\":" + HTTP_PORT + "}";
+                    byte[] out = json.getBytes(StandardCharsets.UTF_8);
+                    sock.send(new DatagramPacket(out, out.length, req.getAddress(), req.getPort()));
+                }
+            } catch (Throwable t) {
+                // 端口被占用或网络切换：稍后重建 socket 继续提供发现能力
+                long now = System.currentTimeMillis();
+                if (now - lastUdpErrLog > 60000) {
+                    lastUdpErrLog = now;
+                    Logs.e("Service", "UDP " + DISCOVERY_PORT + " 不可用，2 秒后重建（本机可能暂时扫不到）", t);
+                }
+                try {
+                    Thread.sleep(2000);
+                } catch (InterruptedException e) {
+                    return;
+                }
+            } finally {
+                if (sock != null) {
+                    try { sock.close(); } catch (Throwable ignore) { }
+                }
             }
-        } catch (Throwable ignore) {
-            // 端口被占用或网络切换：服务继续提供 HTTP，扫描端会显示没有设备
         }
     }
 
@@ -353,7 +402,9 @@ public class TransferService extends Service {
                     }
                 });
             }
-        } catch (Throwable ignore) { }
+        } catch (Throwable t) {
+            Logs.e("Service", "HTTP " + HTTP_PORT + " 监听失败", t);
+        }
     }
 
     private void handle(Socket s) throws IOException {
@@ -398,15 +449,20 @@ public class TransferService extends Service {
             String kind = param(query, "kind", "file");   // text | file
             String token = "t" + tokenSeq.getAndIncrement();
             decisions.put(token, 0);
+            pending.add(token);
             offers.put(token, new String[]{kind, fn, sz, from});
+            Logs.i("Transfer", "收到投送请求 kind=" + kind + " name=" + fn + " size=" + sz
+                    + " from=" + from + " token=" + token);
             notifyOffer(token, kind, fn, sz, from);
             json(os, "{\"token\":\"" + token + "\"}");
         } else if ("GET".equals(method) && "/status".equals(path)) {
             String token = param(query, "token", "");
             int state = token.isEmpty() ? -1 : (decisions.getOrDefault(token, -1));
+            if (state != 0) pending.remove(token);
             json(os, "{\"state\":" + state + "}");
         } else if ("POST".equals(method) && "/upload".equals(path)) {
             String token = param(query, "token", "");
+            pending.remove(token);
             Integer decide = decisions.remove(token);
             String[] meta = offers.remove(token);
             if (decide == null || decide != 1) {
@@ -432,6 +488,12 @@ public class TransferService extends Service {
                             guessMime(safeName(fn)), saved, "", from);
                 }
                 notifyDone(fn, ok, ok ? "" : "写入下载目录失败");
+            }
+            if (ok) {
+                Logs.i("Transfer", "接收完成 kind=" + kind + " size=" + contentLength + " token=" + token);
+            } else {
+                Logs.e("Transfer", "接收失败 kind=" + kind + " 声明长度=" + contentLength
+                        + " token=" + token + "（发送方中断或写入失败）");
             }
             json(os, "{\"ok\":" + ok + ",\"msg\":\"" + (ok ? "ok" : "failed") + "\"}");
         } else {
@@ -491,6 +553,8 @@ public class TransferService extends Service {
             return null;
         }
         if (data.length == 0 && length > 0) return null;
+        // 对方中途退出/断网：收到的字节数不足声明长度，宁可报失败也不要存半个文件
+        if (length > 0 && data.length != length) return null;
 
         // 方案 A（API 29+）：MediaStore 写入公共 Download/PocketDesk，写入后回读校验
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -598,6 +662,27 @@ public class TransferService extends Service {
         }
     }
 
+    /** 广播目标：全局广播 + 各网卡的子网广播（部分 ROM/VPN 会拦 255.255.255.255）。 */
+    private static java.util.List<java.net.InetAddress> broadcastTargets() {
+        java.util.List<java.net.InetAddress> out = new java.util.ArrayList<>();
+        try {
+            out.add(java.net.InetAddress.getByName("255.255.255.255"));
+        } catch (Throwable ignore) { }
+        try {
+            java.util.Enumeration<java.net.NetworkInterface> ens =
+                    java.net.NetworkInterface.getNetworkInterfaces();
+            while (ens.hasMoreElements()) {
+                java.net.NetworkInterface ni = ens.nextElement();
+                if (ni == null || !ni.isUp() || ni.isLoopback()) continue;
+                for (java.net.InterfaceAddress ia : ni.getInterfaceAddresses()) {
+                    java.net.InetAddress b = ia.getBroadcast();
+                    if (b != null && !out.contains(b)) out.add(b);
+                }
+            }
+        } catch (Throwable ignore) { }
+        return out;
+    }
+
     /** 供 MainActivity 扫描使用：广播发现，返回 LAN 内可互传设备。 */
     static java.util.List<String> discover(Context ctx) {
         java.util.List<String> result = new java.util.ArrayList<>();
@@ -605,14 +690,24 @@ public class TransferService extends Service {
         try {
             socket = new DatagramSocket(0);
             socket.setBroadcast(true);
-            socket.setSoTimeout(450);
+            socket.setSoTimeout(300);
             byte[] data = DISCOVER_MAGIC.getBytes(StandardCharsets.UTF_8);
-            socket.send(new DatagramPacket(data, data.length,
-                    java.net.InetAddress.getByName("255.255.255.255"), DISCOVERY_PORT));
-            long deadline = System.currentTimeMillis() + 3000;
+            java.util.List<java.net.InetAddress> targets = broadcastTargets();
+            long deadline = System.currentTimeMillis() + 3500;
+            long nextSend = 0;
             byte[] buf = new byte[1024];
             java.util.Set<String> seen = new java.util.HashSet<>();
             while (System.currentTimeMillis() < deadline) {
+                long now = System.currentTimeMillis();
+                if (now >= nextSend) {
+                    // 每秒重播一次，UDP 丢包也能补上
+                    for (java.net.InetAddress a : targets) {
+                        try {
+                            socket.send(new DatagramPacket(data, data.length, a, DISCOVERY_PORT));
+                        } catch (Throwable ignore) { }
+                    }
+                    nextSend = now + 1000;
+                }
                 try {
                     DatagramPacket reply = new DatagramPacket(buf, buf.length);
                     socket.receive(reply);

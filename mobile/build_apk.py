@@ -67,7 +67,10 @@ def sync_version(skip_bump: bool) -> tuple[str, int]:
 
 def main() -> None:
     skip_bump = os.environ.get("PD_SKIP_BUMP") == "1"
+    # 正式发布构建（CI）标记 release 渠道；本地构建不加该属性 → 打出的包为 beta 测试包
+    pd_release = os.environ.get("PD_RELEASE") == "1"
     sync_version(skip_bump)
+    print(f"构建渠道: {'release' if pd_release else 'beta'}", flush=True)
     gradle = find_gradle()
     env = os.environ.copy()
     # 本机路径仅在存在时注入，CI 环境沿用 runner 自带的 ANDROID_HOME / JAVA_HOME
@@ -79,10 +82,13 @@ def main() -> None:
     if local_jdk.exists():
         env["JAVA_HOME"] = str(local_jdk)
     print("Gradle:", gradle, flush=True)
-    subprocess.run([gradle, "assembleDebug", "--no-daemon"],
-                   cwd=ANDROID, env=env, check=True)
+    cmd = [gradle, "assembleDebug", "--no-daemon"]
+    if pd_release:
+        cmd += ["-PpdRelease=1"]
+    subprocess.run(cmd, cwd=ANDROID, env=env, check=True)
     built = ANDROID / "app" / "build" / "outputs" / "apk" / "debug" / "app-debug.apk"
-    target = PROJECT / "PocketDesk.apk"
+    # 正式发布包保持原有文件名不变；只有本地测试包才带 -beta 后缀
+    target = PROJECT / ("PocketDesk.apk" if pd_release else "PocketDesk-beta.apk")
     shutil.copy2(built, target)
     print(f"\n完成: {target}  ({target.stat().st_size / 1024 / 1024:.1f} MB)")
 

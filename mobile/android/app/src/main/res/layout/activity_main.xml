@@ -53,15 +53,39 @@
                             android:layout_weight="1"
                             android:orientation="vertical">
 
-                            <TextView
+                            <LinearLayout
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:text="PocketDesk"
-                                android:textColor="#eaf1ff"
-                                android:textSize="26sp"
-                                android:textStyle="bold" />
+                                android:gravity="center_vertical"
+                                android:orientation="horizontal">
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="PocketDesk"
+                                    android:textColor="#eaf1ff"
+                                    android:textSize="26sp"
+                                    android:textStyle="bold" />
+
+                                <TextView
+                                    android:id="@+id/betaTagHome"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginStart="8dp"
+                                    android:background="@drawable/bg_beta"
+                                    android:paddingStart="6dp"
+                                    android:paddingTop="1dp"
+                                    android:paddingEnd="6dp"
+                                    android:paddingBottom="1dp"
+                                    android:text="BETA"
+                                    android:textColor="#1b1200"
+                                    android:textSize="9sp"
+                                    android:textStyle="bold"
+                                    android:visibility="gone" />
+                            </LinearLayout>
 
                             <TextView
+                                android:id="@+id/homeSubtitle"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="2dp"
@@ -187,7 +211,9 @@
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="6dp"
-                                android:text="同一 Wi-Fi 下，与其他 PocketDesk 手机互传文件"
+                                android:ellipsize="end"
+                                android:singleLine="true"
+                                android:text="与其他手机互传文件"
                                 android:textColor="#e9f0ff"
                                 android:textSize="14sp"
                                 android:textStyle="bold" />
@@ -196,7 +222,9 @@
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="4dp"
-                                android:text="扫描设备 → 选文件 → 对方确认接收"
+                                android:ellipsize="end"
+                                android:singleLine="true"
+                                android:text="需同一 Wi-Fi · 扫到设备后对方确认"
                                 android:textColor="#8b9ab8"
                                 android:textSize="12sp" />
                         </LinearLayout>
@@ -234,15 +262,38 @@
                                 android:textSize="13sp"
                                 android:textStyle="bold" />
 
-                            <TextView
-                                android:id="@+id/myVersion"
+                            <LinearLayout
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="6dp"
-                                android:text="当前版本"
-                                android:textColor="#e9f0ff"
-                                android:textSize="15sp"
-                                android:textStyle="bold" />
+                                android:gravity="center_vertical"
+                                android:orientation="horizontal">
+
+                                <TextView
+                                    android:id="@+id/myVersion"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="当前版本"
+                                    android:textColor="#e9f0ff"
+                                    android:textSize="15sp"
+                                    android:textStyle="bold" />
+
+                                <TextView
+                                    android:id="@+id/betaTag"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginStart="8dp"
+                                    android:background="@drawable/bg_beta"
+                                    android:paddingStart="6dp"
+                                    android:paddingTop="1dp"
+                                    android:paddingEnd="6dp"
+                                    android:paddingBottom="1dp"
+                                    android:text="BETA"
+                                    android:textColor="#1b1200"
+                                    android:textSize="9sp"
+                                    android:textStyle="bold"
+                                    android:visibility="gone" />
+                            </LinearLayout>
                         </LinearLayout>
 
                         <TextView
@@ -304,6 +355,60 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:text="清理 ›"
+                            android:textColor="#54d6ff"
+                            android:textSize="13sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <!-- 运行日志入口：崩溃/报错自动记录，一键导出 -->
+                    <LinearLayout
+                        android:id="@+id/logRow"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="14dp"
+                        android:background="@drawable/bg_card"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:padding="20dp">
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="运行日志"
+                                android:textColor="#54d6ff"
+                                android:textSize="13sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/logSizeText"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp"
+                                android:text="正在统计…"
+                                android:textColor="#e9f0ff"
+                                android:textSize="15sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="4dp"
+                                android:text="崩溃与报错自动记录，可一键导出分析"
+                                android:textColor="#8b9ab8"
+                                android:textSize="12sp" />
+                        </LinearLayout>
+
+                        <TextView
+                            android:id="@+id/logAction"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="导出 ›"
                             android:textColor="#54d6ff"
                             android:textSize="13sp"
                             android:textStyle="bold" />
@@ -677,19 +782,21 @@
                         android:textStyle="bold" />
                 </LinearLayout>
 
-                <!-- 文本输入投送页 -->
-                <ScrollView
+                <!-- 文本输入投送页：输入区可滚动、按钮固定在下方，
+                     否则键盘弹出后「投送」会被挤出屏幕（实测 K30 上根本点不到） -->
+                <LinearLayout
                     android:id="@+id/transferTextView"
                     android:layout_width="match_parent"
                     android:layout_height="match_parent"
                     android:background="#0a0f1c"
+                    android:orientation="vertical"
+                    android:padding="20dp"
                     android:visibility="gone">
 
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:orientation="vertical"
-                        android:padding="20dp">
+                        android:orientation="vertical">
 
                         <LinearLayout
                             android:layout_width="match_parent"
@@ -733,20 +840,29 @@
                             android:textColor="#8b9ab8"
                             android:textSize="13sp" />
 
-                        <EditText
-                            android:id="@+id/transferTextInput"
+                        <ScrollView
                             android:layout_width="match_parent"
-                            android:layout_height="260dp"
+                            android:layout_height="0dp"
+                            android:layout_weight="1"
                             android:layout_marginTop="14dp"
-                            android:background="@drawable/bg_card"
-                            android:gravity="top"
-                            android:hint="输入要投送的文本…"
-                            android:inputType="textMultiLine"
-                            android:lineSpacingExtra="4dp"
-                            android:padding="16dp"
-                            android:textColor="#e9f0ff"
-                            android:textColorHint="#6c7b98"
-                            android:textSize="15sp" />
+                            android:fillViewport="true">
+
+                            <EditText
+                                android:id="@+id/transferTextInput"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:minHeight="180dp"
+                                android:background="@drawable/bg_card"
+                                android:gravity="top"
+                                android:hint="输入要投送的文本…"
+                                android:inputType="textMultiLine|textCapSentences"
+                                android:lineSpacingExtra="4dp"
+                                android:padding="16dp"
+                                android:scrollbars="vertical"
+                                android:textColor="#e9f0ff"
+                                android:textColorHint="#6c7b98"
+                                android:textSize="15sp" />
+                        </ScrollView>
 
                         <Button
                             android:id="@+id/transferTextSendBtn"
@@ -768,7 +884,7 @@
                             android:textColor="#8b9ab8"
                             android:textSize="12sp" />
                     </LinearLayout>
-                </ScrollView>
+                </LinearLayout>
 
                 <!-- 接收历史页 -->
                 <ScrollView

@@ -2,4 +2,7 @@
 <paths>
     <!-- 应用内更新：DownloadManager 下载到应用外部私有目录的 update/ 子目录 -->
     <external-files-path name="update" path="update/" />
+    <!-- 运行日志导出：logs/ 与合并后的 export/ 都要能通过 FileProvider 分享出去 -->
+    <external-files-path name="logs" path="logs/" />
+    <external-files-path name="export" path="export/" />
 </paths>

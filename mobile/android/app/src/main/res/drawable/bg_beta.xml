@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 测试包（BETA）角标底色：琥珀色小圆角，深色字 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="#f5a524" />
+    <corners android:radius="4dp" />
+</shape>

@@ -47,7 +47,28 @@ def _load_version() -> str:
     return "1.0.0"
 
 
+def _load_channel() -> str:
+    """构建渠道：只有 CI 正式发布构建设 PD_RELEASE=1，由 build_pc.py 写入 channel.txt 打进包内。
+    源码直接运行、本地 build_pc.py 打包一律视为 beta 测试包。"""
+    bases = [PROJECT, ROOT]
+    if getattr(sys, "frozen", False):
+        bases.insert(0, Path(getattr(sys, "_MEIPASS", ROOT)))
+    for base in bases:
+        try:
+            c = (base / "channel.txt").read_text(encoding="utf-8").strip().lower()
+            if c in ("release", "beta"):
+                return c
+        except Exception:
+            pass
+    return "beta"
+
+
 APP_VERSION = _load_version()
+APP_CHANNEL = _load_channel()
+IS_BETA = APP_CHANNEL != "release"
+# 展示用版本号：测试包带 -beta 后缀，正式包与 APP_VERSION 一致
+APP_VERSION_LABEL = f"{APP_VERSION}-beta" if IS_BETA else APP_VERSION
+
 DISCOVERY_PORT = 8790
 DISCOVERY_MAGIC = b"POCKETDESK_DISCOVER"
 
@@ -220,7 +241,13 @@ def set_log_hook(hook) -> None:
 
 def log(*parts: object) -> None:
     line = f"[{time.strftime('%H:%M:%S')}] " + " ".join(str(p) for p in parts)
-    print(line, flush=True)
+    # 控制台默认 GBK（cp936）时，✓ / ✕ 这类符号会让 print 抛 UnicodeEncodeError，
+    # 在配对确认线程里直接变成「配对确认线程出错」。这里按目标编码降级替换。
+    try:
+        enc = getattr(sys.stdout, "encoding", None) or "utf-8"
+        print(line.encode(enc, "replace").decode(enc, "replace"), flush=True)
+    except Exception:
+        pass
     if _LOG_HOOK:
         try:
             _LOG_HOOK(line)
@@ -258,10 +285,6 @@ class Discovery:
             return
         sock.settimeout(0.5)
         ips = lan_addresses()
-        reply = json.dumps({
-            "app": "PocketDesk", "port": self.port,
-            "pc": socket.gethostname(), "ips": ips,
-        }, ensure_ascii=False).encode()
         while not self.stop_event.is_set():
             try:
                 data, addr = sock.recvfrom(1024)
@@ -269,11 +292,20 @@ class Discovery:
                 continue
             except OSError:
                 break
-            if DISCOVERY_MAGIC in data:
-                try:
-                    sock.sendto(reply, addr)
-                except OSError:
-                    pass
+            if DISCOVERY_MAGIC not in data:
+                continue
+            # 按请求方网段重排：手机和电脑可能接了不同网卡的网段（如以太网 192.168.1.x、
+            # Wi-Fi 192.168.31.x），把与手机同 /24 的地址放在最前，避免默认选中连不上的那张网卡。
+            src = addr[0]
+            ordered = sorted(ips, key=lambda ip: 0 if _same_subnet(ip, src) else 1)
+            reply = json.dumps({
+                "app": "PocketDesk", "port": self.port,
+                "pc": socket.gethostname(), "ips": ordered,
+            }, ensure_ascii=False).encode()
+            try:
+                sock.sendto(reply, addr)
+            except OSError:
+                pass
         sock.close()
 
 
@@ -306,6 +338,19 @@ def _usable_ipv4(ip: str) -> bool:
                       "247.", "248.", "249.", "250.", "251.", "252.", "253.", "254.")):
         return False  # 未指定 / 组播 / 保留段
     return True
+
+
+def _same_subnet(ip: str, other: str, bits: int = 24) -> bool:
+    """两个 IPv4 是否在同一 /24（家用网段足够，用于发现应答排序）。"""
+    try:
+        a = socket.inet_aton(ip)
+        b = socket.inet_aton(other)
+    except OSError:
+        return False
+    mask = (0xFFFFFFFF << (32 - bits)) & 0xFFFFFFFF
+    av = int.from_bytes(a, "big") & mask
+    bv = int.from_bytes(b, "big") & mask
+    return av == bv
 
 
 def lan_addresses() -> list[str]:
@@ -668,6 +713,14 @@ class Controller:
         else:
             self._record("unknown", t=t)
 
+    def _power(self, label: str, cmd: list[str]) -> None:
+        """关机 / 休眠：执行后手机端连接会断开，仅由手机端二次确认后触发。"""
+        try:
+            log(f"执行{label}：{' '.join(cmd)}")
+            subprocess.Popen(cmd, shell=False)
+        except Exception as exc:  # noqa: BLE001
+            log(f"{label}失败:", exc)
+
     def _action(self, name: str) -> None:
         self._record("action", name=name)
         if self.dry_run:
@@ -686,6 +739,11 @@ class Controller:
             "next": lambda: input_ctl.tap_key("MEDIANEXT"),
             "prev": lambda: input_ctl.tap_key("MEDIAPREV"),
             "alt_tab": lambda: input_ctl.combo(["ALT", "TAB"]),
+            "search": lambda: input_ctl.combo(["WIN", "S"]),
+            # 关机 / 休眠会让手机立刻断连，手机端已做二次确认后才下发
+            "shutdown": lambda: self._power("关机", ["shutdown", "/s", "/t", "0"]),
+            "sleep": lambda: self._power(
+                "休眠", ["rundll32.exe", "powrprof.dll,SetSuspendState", "0,1,0"]),
         }
         if name in actions:
             actions[name]()
@@ -1084,6 +1142,15 @@ class AppServer(ThreadingHTTPServer):
             pass
         super().server_bind()
 
+    def handle_error(self, request, client_address) -> None:
+        """手机扫码探测/切换页面时会主动断开，属于正常行为，不打整段堆栈。
+        只把真正需要关注的异常交给基类打印，避免日志被 ConnectionResetError 刷屏。
+        """
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (ConnectionResetError, ConnectionAbortedError, BrokenPipeError)):
+            return
+        super().handle_error(request, client_address)
+
     def __init__(self, addr: tuple[str, int], secret: dict, controller: Controller,
                  save_dir: Path | None = None):
         if addr[0] == "::" and not socket.has_ipv6:
@@ -1143,8 +1210,11 @@ class AppServer(ThreadingHTTPServer):
         with self.upload_lock:
             self._upload_approved[ip] = time.time() + seconds
 
-    def request_pair_approval(self, ip: str, model: str) -> bool:
+    def request_pair_approval(self, ip: str, model: str):
         """首次配对需电脑端确认；无界面（命令行模式）时视为同意。
+
+        返回三态：True=允许 / False=用户拒绝 / None=电脑端等待超时（未响应）。
+        超时与拒绝必须区分，否则手机端会把「没来得及点」误报成「被拒绝」。
 
         同一 IP 的并发请求只弹一次窗，其余请求等待并共享同一次结果，
         避免手机端重复点「配对」造成弹窗排队（点了允许又弹一个的假死感）。
@@ -1157,13 +1227,13 @@ class AppServer(ThreadingHTTPServer):
             entry = self._pair_pending.get(ip)
             owner = entry is None
             if owner:
-                entry = {"ev": threading.Event(), "result": [False]}
+                entry = {"ev": threading.Event(), "result": [None]}
                 self._pair_pending[ip] = entry
         if not owner:
-            entry["ev"].wait(60)
+            entry["ev"].wait(95)
             return entry["result"][0]
         try:
-            entry["result"][0] = bool(prompt(model or "未知设备", ip))
+            entry["result"][0] = prompt(model or "未知设备", ip)
             ok = entry["result"][0]
         except Exception as exc:
             log(f"!! 配对确认出错（按拒绝处理）: {exc}")
@@ -1173,7 +1243,10 @@ class AppServer(ThreadingHTTPServer):
             entry["ev"].set()
             with self._pair_pending_lock:
                 self._pair_pending.pop(ip, None)
-        log(f"{'✓ 已允许' if ok else '✕ 已拒绝'} {model or '未知设备'}（{ip}）的配对请求")
+        if ok is None:
+            log(f"… {model or '未知设备'}（{ip}）的配对请求未确认（超时）")
+        else:
+            log(f"{'✓ 已允许' if ok else '✕ 已拒绝'} {model or '未知设备'}（{ip}）的配对请求")
         return ok
 
     def begin_pair(self, ip: str, model: str) -> str:
@@ -1197,10 +1270,11 @@ class AppServer(ThreadingHTTPServer):
             except Exception as exc:  # noqa: BLE001
                 log(f"!! 配对确认线程出错: {exc}")
                 ok = False
+            state = "timeout" if ok is None else ("approved" if ok else "denied")
             with self._pair_tickets_lock:
                 entry = self._pair_tickets.get(ticket)
                 if entry is not None:
-                    entry["state"] = "approved" if ok else "denied"
+                    entry["state"] = state
                     entry["token"] = self.secret["token"] if ok else None
                     entry["ts"] = time.time()
             if ok:

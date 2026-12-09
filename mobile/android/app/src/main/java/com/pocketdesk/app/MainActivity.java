@@ -3,6 +3,10 @@ package com.pocketdesk.app;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.DownloadManager;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
 import android.content.ContentValues;
 import android.content.Context;
@@ -12,6 +16,7 @@ import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.PackageInstaller;
 import android.database.Cursor;
 import android.graphics.Typeface;
 import android.net.Uri;
@@ -28,6 +33,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
 import android.webkit.DownloadListener;
+import android.webkit.ConsoleMessage;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -84,10 +90,14 @@ public class MainActivity extends Activity {
     private static final int REQ_CAMERA = 7002;
     private static final int REQ_TRANSFER_FILE = 7003;
     private static final int REQ_TRANSFER_PERMS = 7004;
+    private static final int REQ_NOTIF_PERM = 7005;
     private static final String SCAN_PAGE = "file:///android_asset/scanner.html";
 
     private SharedPreferences prefs;
     private final Handler main = new Handler(Looper.getMainLooper());
+    /** 当前前台实例：安装结果广播需要由 Activity 拉起系统确认界面（后台启动 Activity 会被拦）。 */
+    private static java.lang.ref.WeakReference<MainActivity> sInstance =
+            new java.lang.ref.WeakReference<>(null);
 
     private LinearLayout navShell;
     private ScrollView homePanel;
@@ -95,12 +105,23 @@ public class MainActivity extends Activity {
     private ScrollView addPanel;
     private LinearLayout deviceList;
     private TextView deviceEmpty;
+    /** 已保存设备的在线状态缓存：1=在线 2=离线；无记录=检测中。 */
+    private final java.util.Map<String, Integer> onlineState =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    /** 正在探测中的地址，避免同一台机器并发打好几个请求。 */
+    private final java.util.Set<String> onlineProbing = java.util.Collections.newSetFromMap(
+            new java.util.concurrent.ConcurrentHashMap<String, Boolean>());
+    private boolean homeProbing = false;
     private TextView fabBtn;
     private Button navHomeBtn;
     private Button navMeBtn;
     private TextView myVersion;
+    private TextView betaTag;
+    private TextView betaTagHome;
+    private TextView homeSubtitle;
     private TextView versionAction;
     private TextView cacheSizeText;
+    private TextView logSizeText;
     private LinearLayout webPanel;
     private FrameLayout transferPanel;
     private View transferHomeView;
@@ -127,6 +148,8 @@ public class MainActivity extends Activity {
     private boolean historyMultiMode = false;
     private final java.util.Set<Integer> historySelected = new java.util.HashSet<>();
     private boolean transferReceiverRegistered = false;
+    /** 当前展示中的「是否接收」弹窗：离开应用时统一回绝。 */
+    private AlertDialog receiveDialog;
     private final BroadcastReceiver transferOfferReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
@@ -170,10 +193,17 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        sInstance = new java.lang.ref.WeakReference<>(this);
+        // 日志要先于任何业务初始化：崩溃处理器 + 日志目录
+        Logs.init(this);
+        Logs.i("App", "启动 v" + appVersionLabel()
+                + "，机型 " + Build.MANUFACTURER + " " + Build.MODEL
+                + "，Android " + Build.VERSION.RELEASE + "（API " + Build.VERSION.SDK_INT + "）");
         setContentView(R.layout.activity_main);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
         prefs = getSharedPreferences(PREF, MODE_PRIVATE);
+        requestNotifPermissionOnce();
         navShell = findViewById(R.id.navShell);
         homePanel = findViewById(R.id.homePanel);
         mePanel = findViewById(R.id.mePanel);
@@ -184,8 +214,12 @@ public class MainActivity extends Activity {
         navHomeBtn = findViewById(R.id.navHome);
         navMeBtn = findViewById(R.id.navMe);
         myVersion = findViewById(R.id.myVersion);
+        betaTag = findViewById(R.id.betaTag);
+        betaTagHome = findViewById(R.id.betaTagHome);
+        homeSubtitle = findViewById(R.id.homeSubtitle);
         versionAction = findViewById(R.id.versionAction);
         cacheSizeText = findViewById(R.id.cacheSizeText);
+        logSizeText = findViewById(R.id.logSizeText);
         webPanel = findViewById(R.id.webPanel);
         transferPanel = findViewById(R.id.transferPanel);
         transferHomeView = findViewById(R.id.transferHomeView);
@@ -250,6 +284,8 @@ public class MainActivity extends Activity {
         navMeBtn.setOnClickListener(v -> showNav("me"));
         findViewById(R.id.versionRow).setOnClickListener(v -> checkGithubUpdate(true));
         findViewById(R.id.clearCacheRow).setOnClickListener(v -> confirmClearCache());
+        findViewById(R.id.logRow).setOnClickListener(v -> showLogPanel());
+        applyBetaMarks();
         // 局域网互传（AirDrop 风格）
         findViewById(R.id.transferRow).setOnClickListener(v -> showTransfer());
         findViewById(R.id.transferBackBtn).setOnClickListener(v -> showNav("me"));
@@ -270,6 +306,107 @@ public class MainActivity extends Activity {
         handleTransferIntent(getIntent());
         // 启动后静默检查一次 GitHub 新版本（失败不打扰）
         main.postDelayed(() -> checkGithubUpdate(false), 3500);
+        // 上次异常退出的话，给个可复制的日志框（互传闪退这类问题靠它定位）
+        main.postDelayed(this::showCrashLogIfAny, 800);
+    }
+
+    /**
+     * 上次异常退出：把堆栈展示出来，可复制，也可直接导出全部日志去分享。
+     * 标记在读取后清除，不会每次启动都弹；日志本身按滚动策略保留，不会被删掉。
+     */
+    private void showCrashLogIfAny() {
+        try {
+            if (!Logs.hasPendingCrash()) return;
+            final String log = Logs.consumePendingCrash();
+            if (log == null || log.isEmpty()) return;
+
+            LinearLayout box = new LinearLayout(this);
+            box.setOrientation(LinearLayout.VERTICAL);
+            box.setBackgroundResource(R.drawable.bg_card);
+            int p = dp(20);
+            box.setPadding(p, dp(20), p, dp(16));
+
+            TextView title = new TextView(this);
+            title.setText("上次运行时异常退出");
+            title.setTextColor(0xFFFFCB6B);
+            title.setTextSize(15);
+            title.setTypeface(null, Typeface.BOLD);
+            box.addView(title);
+
+            TextView tip = new TextView(this);
+            tip.setText("已记录崩溃日志。导出后发给开发者，或直接在「我的 → 运行日志」里导出全部记录。");
+            tip.setTextColor(0xFF8B9AB8);
+            tip.setTextSize(12);
+            tip.setPadding(0, dp(8), 0, dp(10));
+            box.addView(tip);
+
+            ScrollView sv = new ScrollView(this);
+            TextView content = new TextView(this);
+            content.setText(log.length() > 4000
+                    ? log.substring(0, 4000) + "\n…（完整日志请点「导出」）"
+                    : log);
+            content.setTextColor(0xFFDCE7FF);
+            content.setTextSize(10);
+            content.setTypeface(Typeface.MONOSPACE);
+            content.setTextIsSelectable(true);
+            sv.addView(content);
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, dp(240));
+            box.addView(sv, slp);
+
+            LinearLayout btns = new LinearLayout(this);
+            btns.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            blp.topMargin = dp(14);
+            box.addView(btns, blp);
+
+            final AlertDialog dlg = new AlertDialog.Builder(this).setView(box).create();
+            styleDialogWindow(dlg);
+
+            Button close = new Button(this);
+            close.setText("关闭");
+            close.setTextSize(13);
+            close.setBackgroundResource(R.drawable.btn_secondary);
+            close.setTextColor(0xFFFFFFFF);
+            close.setLayoutParams(new LinearLayout.LayoutParams(0, dp(44), 1f));
+            btns.addView(close);
+
+            Button copy = new Button(this);
+            copy.setText("复制");
+            copy.setTextSize(13);
+            copy.setBackgroundResource(R.drawable.btn_secondary);
+            copy.setTextColor(0xFFFFFFFF);
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, dp(44), 1f);
+            clp.leftMargin = dp(8);
+            copy.setLayoutParams(clp);
+            btns.addView(copy);
+
+            Button export = new Button(this);
+            export.setText("导出");
+            export.setTextSize(13);
+            export.setBackgroundResource(R.drawable.btn_primary);
+            export.setTextColor(0xFF07101E);
+            export.setTypeface(null, Typeface.BOLD);
+            LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(0, dp(44), 1f);
+            elp.leftMargin = dp(8);
+            export.setLayoutParams(elp);
+            btns.addView(export);
+
+            close.setOnClickListener(v -> dlg.dismiss());
+            copy.setOnClickListener(v -> {
+                copyToClipboard(log);
+                toast("已复制崩溃日志");
+                dlg.dismiss();
+            });
+            export.setOnClickListener(v -> {
+                dlg.dismiss();
+                saveLogToPhone();
+            });
+            dlg.setOnDismissListener(d -> crashDialogVisible = false);
+            crashDialogVisible = true;
+            try { dlg.show(); } catch (Throwable ignore) { }
+        } catch (Throwable ignore) { }
     }
 
     /** 切换连接模式（局域网 / 公网），两种模式各自记住上次的地址。 */
@@ -395,6 +532,17 @@ public class MainActivity extends Activity {
             public void onPermissionRequest(android.webkit.PermissionRequest request) {
                 // 扫码页需要摄像头（getUserMedia）；回调已在 UI 线程，立即授予
                 request.grant(request.getResources());
+            }
+
+            @Override
+            public boolean onConsoleMessage(ConsoleMessage msg) {
+                // 网页 JS 报错也记一份：电脑页白屏/脚本崩时能直接看到原因
+                try {
+                    if (msg != null && msg.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                        Logs.e("Web", msg.message() + "  @" + msg.sourceId() + ":" + msg.lineNumber());
+                    }
+                } catch (Throwable ignore) { }
+                return false;
             }
 
             @Override
@@ -582,13 +730,31 @@ public class MainActivity extends Activity {
     private long updateDownloadId = -1;
     private String updateFileName = null;
     private boolean updateReceiverRegistered = false;
+    /** 下载完成事件只处理一次：广播与轮询两条通道都会调 handleUpdateDownload。 */
+    private boolean updateHandled = false;
+    /** 当前 Activity 是否在前台：前台直接弹安装，后台发通知（Android 10+ 不允许后台启动界面）。 */
+    private boolean appVisible = false;
+    /** 已下载待安装的更新包：回到前台自动续装。 */
+    private File pendingInstall = null;
+    private Runnable updatePollTask = null;
+    private long updateStartAt = 0;
+    /** 崩溃弹窗是否正在显示：避免启动时的「已下载更新」提示叠在上面。 */
+    private boolean crashDialogVisible = false;
+    /** 启动后只检查一次「下载好但没装」的更新包。 */
+    private boolean checkedDownloadedUpdate = false;
+
+    private static final String CHANNEL_UPDATE = "pocketdesk_update";
+
     private final BroadcastReceiver updateReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
             // 广播里抛出的任何异常都会直接干掉进程（用户侧表现就是「点更新后闪退」），全部兜住
             try {
-                onDownloadFinished(intent);
+                long id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1);
+                Logs.i("Update", "下载完成广播 id=" + id);
+                handleUpdateDownload(id);
             } catch (Throwable t) {
+                Logs.e("Update", "下载完成处理失败", t);
                 toast("更新包处理失败：" + t.getMessage());
             }
         }
@@ -596,9 +762,12 @@ public class MainActivity extends Activity {
 
     private File pendingApk = null;
 
-    private void onDownloadFinished(Intent intent) {
-        long id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1);
-        if (id != updateDownloadId) {
+    /**
+     * 查询下载状态：跑完就安装（前台）或发通知（后台），还在下就等。
+     * 广播和轮询都走这里，updateHandled 保证只执行一次。
+     */
+    private void handleUpdateDownload(long id) {
+        if (id < 0 || id != updateDownloadId || updateHandled) {
             return;
         }
         DownloadManager dm = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
@@ -606,66 +775,184 @@ public class MainActivity extends Activity {
             toast("系统下载服务不可用，请稍后重试");
             return;
         }
-        boolean ok = false;
-        String reason = "";
-        Cursor c = dm.query(new DownloadManager.Query().setFilterById(id));
-        if (c != null) {
-            try {
-                if (c.moveToFirst()) {
-                    int status = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS));
-                    ok = status == DownloadManager.STATUS_SUCCESSFUL;
-                    if (!ok) {
-                        int code = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON));
-                        reason = "错误码 " + code;
-                    }
-                }
-            } finally {
-                c.close();
+        int status = -1;
+        int reasonCode = 0;
+        String localUri = null;
+        Cursor c = null;
+        try {
+            c = dm.query(new DownloadManager.Query().setFilterById(id));
+            if (c != null && c.moveToFirst()) {
+                status = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS));
+                reasonCode = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON));
+                localUri = c.getString(c.getColumnIndexOrThrow(DownloadManager.COLUMN_LOCAL_URI));
             }
+        } catch (Throwable t) {
+            Logs.e("Update", "查询下载状态失败", t);
+        } finally {
+            if (c != null) try { c.close(); } catch (Throwable ignore) { }
         }
+
+        if (status == DownloadManager.STATUS_PENDING
+                || status == DownloadManager.STATUS_RUNNING
+                || status == DownloadManager.STATUS_PAUSED) {
+            return;   // 还在下载，轮询继续等
+        }
+        updateHandled = true;
+        stopUpdatePolling();
+
+        if (status == DownloadManager.STATUS_SUCCESSFUL) {
+            File apk = resolveDownloadedApk(localUri);
+            if (apk != null && apk.exists() && apk.length() > 0) {
+                onUpdateDownloaded(apk);
+            } else {
+                Logs.e("Update", "下载标记成功但文件不存在，uri=" + localUri);
+                toast("更新包下载完成但文件缺失，请重新检查更新");
+            }
+        } else {
+            String reason = status < 0 ? "未获取到下载状态" : "错误码 " + reasonCode;
+            Logs.e("Update", "下载失败 status=" + status + " reason=" + reason);
+            toast("更新包下载失败（" + reason + "），请稍后重试");
+        }
+    }
+
+    /** 用 DownloadManager 返回的真实路径定位 APK，取不到再退回约定目录。 */
+    private File resolveDownloadedApk(String localUri) {
+        try {
+            if (localUri != null) {
+                Uri u = Uri.parse(localUri);
+                if ("file".equals(u.getScheme()) && u.getPath() != null) {
+                    File f = new File(u.getPath());
+                    if (f.exists()) return f;
+                }
+            }
+        } catch (Throwable ignore) { }
         File dir = getExternalFilesDir("update");
-        File apk = new File(dir == null ? getFilesDir() : dir,
+        return new File(dir == null ? getFilesDir() : dir,
                 updateFileName == null ? "PocketDesk-update.apk" : updateFileName);
-        if (ok && apk.exists() && apk.length() > 0) {
-            ulog("download ok, apk=" + apk.getAbsolutePath() + " size=" + apk.length());
-            toast("更新包下载完成，正在启动安装…");
+    }
+
+    /** 下载完成：前台直接弹安装器；后台发通知，点一下即可安装（回到前台也会自动弹）。 */
+    private void onUpdateDownloaded(File apk) {
+        Logs.i("Update", "下载完成 apk=" + apk.getAbsolutePath() + " size=" + apk.length());
+        if (appVisible) {
+            toast("更新包下载完成，正在打开安装…");
             installApk(apk);
         } else {
-            ulog("download failed: " + reason);
-            toast("更新包下载失败（" + reason + "），请稍后重试");
+            pendingInstall = apk;
+            notifyUpdateReady(apk);
+        }
+    }
+
+    /** 后台下载完成通知：Android 10+ 禁止后台启动界面，用通知让用户点一下进前台安装。 */
+    private void notifyUpdateReady(File apk) {
+        try {
+            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (nm == null) return;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                NotificationChannel ch = new NotificationChannel(CHANNEL_UPDATE, "应用更新",
+                        NotificationManager.IMPORTANCE_HIGH);
+                ch.setDescription("新版本下载完成提醒");
+                nm.createNotificationChannel(ch);
+            }
+            Intent it = new Intent(this, MainActivity.class);
+            it.putExtra("install_apk", apk.getAbsolutePath());
+            it.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                flags |= PendingIntent.FLAG_IMMUTABLE;
+            }
+            PendingIntent pi = PendingIntent.getActivity(this, 7101, it, flags);
+            Notification.Builder b = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                    ? new Notification.Builder(this, CHANNEL_UPDATE)
+                    : new Notification.Builder(this);
+            b.setSmallIcon(android.R.drawable.stat_sys_download_done)
+                    .setContentTitle("PocketDesk 更新已下载")
+                    .setContentText("点击安装新版本")
+                    .setAutoCancel(true)
+                    .setContentIntent(pi)
+                    .setPriority(Notification.PRIORITY_HIGH);
+            nm.notify(7101, b.build());
+            Logs.i("Update", "后台完成，已发安装提醒通知");
+        } catch (Throwable t) {
+            Logs.e("Update", "发送更新通知失败", t);
+        }
+    }
+
+    /** 广播可能被 ROM 拦（DownloadManager 是另一个进程），再加一层轮询兜底。 */
+    private void startUpdatePolling() {
+        stopUpdatePolling();
+        updateStartAt = System.currentTimeMillis();
+        updatePollTask = new Runnable() {
+            @Override
+            public void run() {
+                if (updateDownloadId < 0 || updateHandled) return;
+                if (System.currentTimeMillis() - updateStartAt > 20L * 60 * 1000) {
+                    Logs.w("Update", "等待下载完成超时，停止轮询");
+                    updatePollTask = null;
+                    return;
+                }
+                try {
+                    handleUpdateDownload(updateDownloadId);
+                } catch (Throwable t) {
+                    Logs.e("Update", "轮询下载状态失败", t);
+                }
+                if (!updateHandled && updatePollTask != null) {
+                    main.postDelayed(updatePollTask, 1500);
+                }
+            }
+        };
+        main.postDelayed(updatePollTask, 1500);
+    }
+
+    private void stopUpdatePolling() {
+        if (updatePollTask != null) {
+            main.removeCallbacks(updatePollTask);
+            updatePollTask = null;
         }
     }
 
     /** 通过系统 DownloadManager 下载更新包（通知栏自带进度条）。任何异常都只提示，不闪退。 */
     private void startUpdateDownload(String url) {
-        ulog("start url=" + url);
+        Logs.i("Update", "开始下载 url=" + url);
         try {
             String abs = absolutize(url);
             if (abs == null) {
-                ulog("bad url, webView=" + (webView == null ? "null" : webView.getUrl()));
+                Logs.e("Update", "地址无效 url=" + url
+                        + " webView=" + (webView == null ? "null" : webView.getUrl()));
                 toast("更新地址无效，请重试");
                 return;
             }
-            ulog("absolute url=" + abs);
             registerUpdateReceiver();
             String fileName = desiredFileName(abs);
             updateFileName = fileName;
+            updateHandled = false;
+            pendingInstall = null;
             DownloadManager dm = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
             if (dm == null) {
                 toast("系统下载服务不可用，请稍后重试");
                 return;
             }
+            // 目标文件已存在时 DownloadManager 会直接失败（ERROR_FILE_ALREADY_EXISTS），先删掉
+            File dir = getExternalFilesDir("update");
+            File target = new File(dir == null ? getFilesDir() : dir, fileName);
+            if (target.exists()) {
+                Logs.i("Update", "已存在同名安装包，先删除：" + target.getAbsolutePath());
+                target.delete();
+            }
             DownloadManager.Request req = new DownloadManager.Request(Uri.parse(abs));
             req.setTitle("PocketDesk 更新包");
-            req.setDescription("下载完成后将提示安装新版本");
+            req.setDescription("下载完成后将自动提示安装");
+            req.setMimeType("application/vnd.android.package-archive");
             req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
             req.setDestinationInExternalFilesDir(this, "update", fileName);
             updateDownloadId = dm.enqueue(req);
-            ulog("enqueued id=" + updateDownloadId + " file=" + fileName);
+            Logs.i("Update", "任务已创建 id=" + updateDownloadId + " file=" + fileName);
             toast("开始下载更新，可在通知栏查看进度");
+            startUpdatePolling();
         } catch (Throwable t) {
             updateDownloadId = -1;
-            ulog("enqueue failed: " + t);
+            updateHandled = true;
+            Logs.e("Update", "创建下载任务失败", t);
             toast("下载任务创建失败：" + t.getMessage());
         }
     }
@@ -675,14 +962,15 @@ public class MainActivity extends Activity {
             return;
         }
         try {
-            // targetSdk 33+ 注册广播必须声明导出性，否则 SecurityException 直接闪退；
-            // ContextCompat 会按系统版本自动决定是否需要该 flag（Android 5.0 也兼容）。
+            // 必须 EXPORTED：DownloadManager 由系统另一个进程发广播，
+            // NOT_EXPORTED 在部分 ROM 上收不到，表现为「下载完了不弹安装」。
             ContextCompat.registerReceiver(this, updateReceiver,
                     new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE),
-                    ContextCompat.RECEIVER_NOT_EXPORTED);
+                    ContextCompat.RECEIVER_EXPORTED);
             updateReceiverRegistered = true;
-        } catch (Throwable ignore) {
-            // 注册失败不至于崩，用户仍可从通知栏关闭后重试
+        } catch (Throwable t) {
+            // 注册失败也不致命：轮询通道仍会完成安装
+            Logs.e("Update", "注册下载完成广播失败", t);
         }
     }
 
@@ -737,11 +1025,23 @@ public class MainActivity extends Activity {
         return name.endsWith(".apk") ? name : "PocketDesk-update.apk";
     }
 
-    /** 用系统安装器安装已下载的 APK；缺「安装未知应用」权限时引导去开启，返回后自动续装。 */
-    private void installApk(File apk) {
+    /**
+     * 安装更新包。缺「安装未知应用」权限时先引导去开启，返回后自动续装。
+     *
+     * 优先走 PackageInstaller 会话安装：MIUI 等国产 ROM 对「用 content:// 拉起安装器」支持很差，
+     * 会静默返回、界面根本不弹（用户侧表现就是「下载完了没反应」）；把 APK 流进系统会话由系统
+     * 自己弹确认框，兼容性最好。会话失败再退回 ACTION_VIEW 兜底。
+     */
+    private void installApk(final File apk) {
         try {
+            if (apk == null || !apk.exists() || apk.length() == 0) {
+                Logs.e("Update", "安装包不存在：" + (apk == null ? "null" : apk.getAbsolutePath()));
+                toast("安装包不存在，请重新下载");
+                return;
+            }
             if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
                 pendingApk = apk;
+                Logs.w("Update", "缺少「安装未知应用」权限，跳设置页引导");
                 toast("请允许 PocketDesk 安装应用，返回后会自动继续安装");
                 try {
                     startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
@@ -751,14 +1051,162 @@ public class MainActivity extends Activity {
                 }
                 return;
             }
+        } catch (Throwable t) {
+            Logs.e("Update", "安装前检查失败", t);
+        }
+        toast("正在准备安装，稍候…");
+        if (installViaIntent(apk)) return;
+        // 兜底：把 APK 写进系统安装会话（个别 ROM 不认 content:// 时用这条路）
+        Logs.w("Update", "ACTION_VIEW 不可用，改用系统会话安装");
+        new Thread(() -> {
+            final String err = installViaSession(apk);
+            if (err != null) {
+                main.post(() -> toast("无法启动安装：" + err + "（可在通知栏点开下载好的安装包）"));
+            }
+        }, "pd-install").start();
+    }
+
+    /** 把 APK 写进系统安装会话，由系统弹确认框。返回 null 表示提交成功。 */
+    private String installViaSession(File apk) {
+        PackageInstaller.Session session = null;
+        try {
+            PackageInstaller installer = getPackageManager().getPackageInstaller();
+            PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(
+                    PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+            params.setAppPackageName(getPackageName());
+            int sessionId = installer.createSession(params);
+            session = installer.openSession(sessionId);
+            InputStream in = new java.io.FileInputStream(apk);
+            OutputStream out = session.openWrite("base.apk", 0, apk.length());
+            try {
+                byte[] buf = new byte[65536];
+                int n;
+                long total = 0;
+                while ((n = in.read(buf)) > 0) {
+                    out.write(buf, 0, n);
+                    total += n;
+                }
+                session.fsync(out);
+                Logs.i("Update", "安装会话写入完成 " + total + " 字节 → id=" + sessionId);
+            } finally {
+                try { out.close(); } catch (Throwable ignore) { }
+                try { in.close(); } catch (Throwable ignore) { }
+            }
+            Intent cb = new Intent(this, InstallResultReceiver.class);
+            cb.setAction(InstallResultReceiver.ACTION);
+            int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                // 系统要往结果 Intent 里塞 status，必须是可变 PendingIntent
+                flags |= PendingIntent.FLAG_MUTABLE;
+            }
+            PendingIntent pi = PendingIntent.getBroadcast(this, sessionId, cb, flags);
+            session.commit(pi.getIntentSender());
+            Logs.i("Update", "安装会话已提交，等待系统确认");
+            return null;
+        } catch (Throwable t) {
+            Logs.e("Update", "会话安装异常", t);
+            String msg = t.getMessage();
+            return t.getClass().getSimpleName() + (msg == null ? "" : ": " + msg);
+        } finally {
+            if (session != null) {
+                try { session.close(); } catch (Throwable ignore) { }
+            }
+        }
+    }
+
+    /**
+     * 供安装结果广播回调：由前台 Activity 拉起系统「安装确认」界面。
+     * 直接在被调用的 Context 里 startActivity 会被 Android 10+ 的后台启动限制拦掉，
+     * 系统随即把它当成「用户拒绝」，所以必须走当前可见的 Activity。
+     */
+    static void launchInstallConfirm(Context ctx, Intent confirm) {
+        if (confirm == null) return;
+        final MainActivity a = sInstance == null ? null : sInstance.get();
+        if (a != null && !a.isFinishing()) {
+            a.runOnUiThread(() -> {
+                try {
+                    a.startActivity(confirm);
+                    Logs.i("Update", "已拉起安装确认界面");
+                } catch (Throwable t) {
+                    Logs.e("Update", "拉起安装确认界面失败", t);
+                }
+            });
+            return;
+        }
+        try {
+            confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(confirm);
+            Logs.i("Update", "后台拉起安装确认界面");
+        } catch (Throwable t) {
+            Logs.e("Update", "后台拉起安装确认界面失败", t);
+        }
+    }
+
+    /**
+     * 启动时扫一遍 update/ 目录：如果躺着比当前版本新的 APK（下载完成时进程被系统杀了、
+     * 用户没点安装等情况），直接弹窗让用户装，不用重新下载。
+     */
+    private void checkDownloadedUpdate() {
+        if (crashDialogVisible) {
+            main.postDelayed(this::checkDownloadedUpdate, 2000);
+            return;
+        }
+        try {
+            File dir = getExternalFilesDir("update");
+            File[] files = dir == null ? null : dir.listFiles();
+            if (files == null) return;
+            PackageManager pm = getPackageManager();
+            String cur = appVersion();
+            File best = null;
+            String bestVer = null;
+            for (File f : files) {
+                if (f == null || !f.isFile() || f.length() == 0) continue;
+                if (!f.getName().toLowerCase(Locale.US).endsWith(".apk")) continue;
+                android.content.pm.PackageInfo pi = pm.getPackageArchiveInfo(f.getAbsolutePath(), 0);
+                if (pi == null || pi.versionName == null) continue;
+                String v = pi.versionName.replaceFirst("-.*$", "");
+                if (verCmp(v, cur) <= 0) continue;
+                if (bestVer == null
+                        || verCmp(v, bestVer.replaceFirst("-.*$", "")) > 0) {
+                    best = f;
+                    bestVer = pi.versionName;
+                }
+            }
+            if (best == null) return;
+            Logs.i("Update", "发现已下载未安装的更新包：" + best.getName() + " v" + bestVer);
+            final File apk = best;
+            confirmDialog("发现已下载的更新包",
+                    "v" + bestVer + " 已经下载好了，现在安装吗？\n\n"
+                            + "安装时系统会弹安全提醒，按提示点「继续安装 / 继续更新」即可。",
+                    "安装", () -> installApk(apk));
+        } catch (Throwable t) {
+            Logs.e("Update", "检查已下载更新包失败", t);
+        }
+    }
+
+    /** 兜底安装方式：ACTION_VIEW + FileProvider（AOSP 原生系统可用）。 */
+    private boolean installViaIntent(File apk) {
+        try {
             Uri uri = FileProvider.getUriForFile(this, "com.pocketdesk.app.fileprovider", apk);
+            // 国产 ROM 的安装器在独立进程里读文件，光靠 Intent 的临时授权读不到：
+            // 小米上表现为「安装界面一闪就没了/根本不弹」，必须显式授权给安装器包名。
+            String[] installers = {"com.miui.packageinstaller", "com.android.packageinstaller",
+                    "com.google.android.packageinstaller"};
+            for (String pkg : installers) {
+                try {
+                    grantUriPermission(pkg, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                } catch (Throwable ignore) { }
+            }
             Intent it = new Intent(Intent.ACTION_VIEW);
             it.setDataAndType(uri, "application/vnd.android.package-archive");
             it.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            it.setClipData(android.content.ClipData.newRawUri("apk", uri));
             startActivity(it);
+            Logs.i("Update", "已拉起系统安装器（ACTION_VIEW）：" + apk.getName());
+            return true;
         } catch (Throwable t) {
-            ulog("install intent failed: " + t);
-            toast("无法启动安装：" + t.getMessage() + "（可在通知栏点开下载好的安装包）");
+            Logs.e("Update", "ACTION_VIEW 拉起安装器失败", t);
+            return false;
         }
     }
 
@@ -766,30 +1214,63 @@ public class MainActivity extends Activity {
         Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
     }
 
-    /** 更新链路日志：写 应用外部目录/update.log，闪退或失败时能查到原因。 */
-    private void ulog(String msg) {
-        try {
-            File f = new File(getExternalFilesDir(null), "update.log");
-            java.io.FileWriter w = new java.io.FileWriter(f, true);
-            w.write(new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US)
-                    .format(new Date()) + " " + msg + "\n");
-            w.close();
-        } catch (Throwable ignore) {
-            // 日志失败不影响主流程
-        }
-    }
-
     @Override
     protected void onResume() {
         super.onResume();
+        appVisible = true;
+        boolean justInstalled = false;
         if (pendingApk != null && Build.VERSION.SDK_INT >= 26
                 && getPackageManager().canRequestPackageInstalls()) {
             File apk = pendingApk;
             pendingApk = null;
+            pendingInstall = null;
+            justInstalled = true;
             installApk(apk);
+        } else if (pendingInstall != null) {
+            // 下载在后台完成过：一回到前台就弹安装器，不用等用户点通知
+            File apk = pendingInstall;
+            pendingInstall = null;
+            if (apk.exists()) {
+                justInstalled = true;
+                main.postDelayed(() -> installApk(apk), 300);
+            }
+        }
+        // 已经在装就别再弹「发现已下载的更新包」
+        if (!checkedDownloadedUpdate && !justInstalled) {
+            checkedDownloadedUpdate = true;
+            main.postDelayed(this::checkDownloadedUpdate, 1800);
         }
         registerTransferReceiver();
         registerTransferTextReceiver();
+        // 回到前台：首页正在显示就立刻刷新一遍在线状态（可能刚开机/刚断网）
+        if (homePanel != null && homePanel.getVisibility() == View.VISIBLE
+                && navShell != null && navShell.getVisibility() == View.VISIBLE) {
+            startHomeProbe();
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        appVisible = false;
+    }
+
+    /**
+     * 离开应用（回桌面、切到别的 App、按返回退出）时：
+     * - 未确认的接收弹窗一律回绝，避免发送方干等 3 分钟；
+     * - 已经开始传输的不受影响，前台服务继续收完并落通知。
+     */
+    @Override
+    protected void onStop() {
+        super.onStop();
+        stopHomeProbe();   // 退到后台不再轮询在线状态，省电
+        try {
+            if (receiveDialog != null) {
+                if (receiveDialog.isShowing()) receiveDialog.cancel();  // 触发 onCancel -> 回绝
+                receiveDialog = null;
+            }
+            TransferService.rejectAllPending();
+        } catch (Throwable ignore) { }
     }
 
     private void registerTransferReceiver() {
@@ -814,6 +1295,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (sInstance.get() == this) sInstance.clear();
         if (transferReceiverRegistered) {
             try { unregisterReceiver(transferOfferReceiver); } catch (Throwable ignore) { }
             transferReceiverRegistered = false;
@@ -844,6 +1326,26 @@ public class MainActivity extends Activity {
         }
     }
 
+    /**
+     * Android 13+ 通知需要运行时授权，否则互传接收提醒、更新完成提醒都静默丢弃。
+     * 每次安装只主动问一次，拒绝后不再骚扰（用户可自行去系统设置开启）。
+     */
+    private void requestNotifPermissionOnce() {
+        if (Build.VERSION.SDK_INT < 33) return;
+        try {
+            if (ContextCompat.checkSelfPermission(this, "android.permission.POST_NOTIFICATIONS")
+                    == PackageManager.PERMISSION_GRANTED) {
+                return;
+            }
+            if (prefs.getBoolean("notif_asked", false)) return;
+            prefs.edit().putBoolean("notif_asked", true).apply();
+            ActivityCompat.requestPermissions(this,
+                    new String[]{"android.permission.POST_NOTIFICATIONS"}, REQ_NOTIF_PERM);
+        } catch (Throwable ignore) {
+            // 个别 ROM 不支持该权限常量，忽略即可
+        }
+    }
+
     private void openScanner() {
         navShell.setVisibility(View.GONE);
         webPanel.setVisibility(View.VISIBLE);
@@ -858,6 +1360,15 @@ public class MainActivity extends Activity {
                 openScanner();
             } else {
                 Toast.makeText(this, "需要相机权限才能扫码，请到系统设置中开启", Toast.LENGTH_LONG).show();
+            }
+        } else if (requestCode == REQ_NOTIF_PERM) {
+            boolean granted = grantResults.length > 0
+                    && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED;
+            Logs.i("App", "通知权限" + (granted ? "已授权" : "被拒绝"));
+            if (!granted) {
+                Toast.makeText(this,
+                        "未开启通知：互传接收与更新提醒可能收不到，可在系统设置里开启",
+                        Toast.LENGTH_LONG).show();
             }
         } else {
             super.onRequestPermissionsResult(requestCode, permissions, grantResults);
@@ -907,6 +1418,8 @@ public class MainActivity extends Activity {
             }
             final String chosen = hit;
             final String fallback = candidates.get(0);
+            Logs.i("Net", "连接探测：" + (chosen == null
+                    ? "全部不可达 " + candidates : "命中 " + chosen));
             runOnUiThread(() -> {
                 if (chosen != null) {
                     connectTo(chosen);
@@ -932,8 +1445,12 @@ public class MainActivity extends Activity {
             c.setRequestMethod("GET");
             int code = c.getResponseCode();
             c.disconnect();
+            android.util.Log.i("PocketDesk", "probe " + url + " -> HTTP " + code);
             return code >= 200 && code < 500;
         } catch (Exception e) {
+            // 保留异常类型，便于用户反馈「连不上」时定位（超时 / 明文被禁 / 网络不可达）
+            Logs.w("Net", "探测失败 " + url + "：" + e.getClass().getSimpleName()
+                    + (e.getMessage() == null ? "" : ": " + e.getMessage()));
             return false;
         }
     }
@@ -1069,9 +1586,13 @@ public class MainActivity extends Activity {
         navMeBtn.setTypeface(null, home ? Typeface.NORMAL : Typeface.BOLD);
         if (home) {
             renderDevices();
-            myVersion.setText("当前版本 v" + appVersion());
+            startHomeProbe();
+            myVersion.setText("当前版本 v" + versionForDisplay());
+            betaTag.setVisibility(isBetaBuild() ? View.VISIBLE : View.GONE);
         } else {
+            stopHomeProbe();
             refreshCacheSize();
+            refreshLogInfo();
         }
     }
 
@@ -1090,6 +1611,7 @@ public class MainActivity extends Activity {
         mePanel.setVisibility(View.GONE);
         addPanel.setVisibility(View.VISIBLE);
         fabBtn.setVisibility(View.GONE);
+        stopHomeProbe();
         navHomeBtn.setTextColor(0xFF8B9AB8);
         navHomeBtn.setTypeface(null, Typeface.NORMAL);
         navMeBtn.setTextColor(0xFF8B9AB8);
@@ -1098,6 +1620,7 @@ public class MainActivity extends Activity {
 
     /** 显示网页控制面板（连接成功后），隐藏整个原生壳。 */
     private void showWeb() {
+        stopHomeProbe();
         navShell.setVisibility(View.GONE);
         webPanel.setVisibility(View.VISIBLE);
     }
@@ -1130,6 +1653,7 @@ public class MainActivity extends Activity {
         addPanel.setVisibility(View.GONE);
         transferPanel.setVisibility(View.VISIBLE);
         fabBtn.setVisibility(View.GONE);
+        stopHomeProbe();
         navHomeBtn.setTextColor(0xFF8B9AB8);
         navMeBtn.setTextColor(0xFF8B9AB8);
         startTransferService();
@@ -1169,12 +1693,22 @@ public class MainActivity extends Activity {
             final java.util.List<String> found = TransferService.discover(this);
             main.post(() -> {
                 radarProgress.setVisibility(View.GONE);
-                selectedTransferDevice = null;
-                prefs.edit().putString("transfer_devices", joinDevices(found)).apply();
+                // 扫描结果为空时保留上一次的设备列表（对方可能刚被系统杀掉/休眠，
+                // 用户仍可按上次地址再试），不要把列表和已选设备清空
+                if (!found.isEmpty()) {
+                    prefs.edit().putString("transfer_devices", joinDevices(found)).apply();
+                    if (selectedTransferDevice != null && !found.contains(selectedTransferDevice)) {
+                        selectedTransferDevice = null;
+                    }
+                }
                 renderTransferDevices();
-                transferScanHint.setText(found.isEmpty()
-                        ? "没有发现设备 · 对方需打开本 App 且在同一 Wi-Fi"
-                        : "发现 " + found.size() + " 台设备 · 下拉可再次扫描");
+                if (!found.isEmpty()) {
+                    transferScanHint.setText("发现 " + found.size() + " 台设备 · 下拉可再次扫描");
+                } else if (!splitDevices().isEmpty()) {
+                    transferScanHint.setText("本次没扫到设备 · 下方为上次发现的，可点选重试");
+                } else {
+                    transferScanHint.setText("没有发现设备 · 对方需打开本 App 且在同一 Wi-Fi");
+                }
             });
         }, "pd-transfer-scan").start();
     }
@@ -1204,7 +1738,28 @@ public class MainActivity extends Activity {
         renderHistory();
     }
 
-    /** 渲染接收历史：每条显示文件名/大小/类型/时间，文本项点击可再看，文件项点击打开。 */
+    /** 接收记录的类型徽标：返回 {显示名, 图标字, 颜色}。 */
+    private String[] typeMeta(String kind, String type) {
+        if ("text".equals(kind)) return new String[]{"文本", "文", "#54D6FF"};
+        String t = type == null ? "" : type.toLowerCase(Locale.US);
+        if (t.startsWith("image/")) return new String[]{"图片", "图", "#7C6CFF"};
+        if (t.startsWith("video/")) return new String[]{"视频", "视", "#F472B6"};
+        if (t.startsWith("audio/")) return new String[]{"音频", "音", "#4ADE80"};
+        if (t.contains("pdf")) return new String[]{"PDF", "P", "#FB7185"};
+        if (t.contains("zip") || t.contains("rar") || t.contains("7z")
+                || t.contains("tar") || t.contains("compress")) {
+            return new String[]{"压缩包", "压", "#FBBF24"};
+        }
+        if (t.contains("vnd.android.package")) return new String[]{"安装包", "包", "#4ADE80"};
+        if (t.startsWith("text/")) return new String[]{"文档", "文", "#54D6FF"};
+        return new String[]{"文件", "件", "#8B9AB8"};
+    }
+
+    /**
+     * 渲染接收历史（三行式卡片）：
+     * ① 文件名（文本项直接显示内容摘要）② 类型 · 大小 ③ 时间 · 来源设备。
+     * 长按进入多选，选中态用圆角描边背景（不再刷成直角纯色块）。
+     */
     private void renderHistory() {
         transferHistoryList.removeAllViews();
         org.json.JSONArray arr = TransferService.loadHistory(this);
@@ -1223,48 +1778,101 @@ public class MainActivity extends Activity {
             long ms = o.optLong("t");
             final String time = new java.text.SimpleDateFormat("MM-dd HH:mm", Locale.CHINA)
                     .format(new java.util.Date(ms));
+            final boolean isText = "text".equals(kind);
+            String[] meta = typeMeta(kind, type);
+            boolean picked = historyMultiMode && historySelected.contains(idx);
 
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setBackgroundResource(R.drawable.bg_card);
-            int pad = dp(12);
-            row.setPadding(pad, pad, pad, pad);
+            row.setBackgroundResource(picked
+                    ? R.drawable.bg_card_selected : R.drawable.bg_card);
+            row.setPadding(dp(14), dp(13), dp(13), dp(13));
             LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            rlp.bottomMargin = dp(8);
+            rlp.bottomMargin = dp(9);
             row.setLayoutParams(rlp);
-            if (historyMultiMode && historySelected.contains(idx)) {
-                row.setBackgroundColor(0x1A54D6FF);
-            }
 
+            // 多选：左侧勾选圆环
             if (historyMultiMode) {
                 TextView chk = new TextView(this);
-                chk.setText(historySelected.contains(idx) ? "☑" : "☐");
-                chk.setTextColor(historySelected.contains(idx) ? 0xFF54D6FF : 0xFF8B9AB8);
-                chk.setTextSize(20);
-                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(dp(34),
-                        LinearLayout.LayoutParams.WRAP_CONTENT);
+                chk.setGravity(Gravity.CENTER);
+                chk.setTextSize(12);
+                chk.setTypeface(null, Typeface.BOLD);
+                if (picked) {
+                    chk.setText("✓");
+                    chk.setTextColor(0xFF07101E);
+                    chk.setBackgroundResource(R.drawable.bg_check_on);
+                } else {
+                    chk.setText("");
+                    chk.setBackgroundResource(R.drawable.bg_check_empty);
+                }
+                int cs = dp(22);
+                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(cs, cs);
+                clp.rightMargin = dp(11);
                 row.addView(chk, clp);
             }
 
+            // 类型徽标
+            TextView ico = new TextView(this);
+            ico.setText(meta[1]);
+            ico.setTextColor(android.graphics.Color.parseColor(meta[2]));
+            ico.setTextSize(meta[1].length() > 1 ? 11 : 15);
+            ico.setTypeface(null, Typeface.BOLD);
+            ico.setGravity(Gravity.CENTER);
+            ico.setBackgroundResource(R.drawable.bg_type_icon);
+            int isz = dp(42);
+            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(isz, isz);
+            ilp.rightMargin = dp(12);
+            row.addView(ico, ilp);
+
             LinearLayout info = new LinearLayout(this);
             info.setOrientation(LinearLayout.VERTICAL);
-            TextView n = new TextView(this);
-            n.setText(("text".equals(kind) ? "文本 · " : "文件 · ") + name);
-            n.setTextColor(0xFFDCE7FF);
-            n.setTextSize(13);
-            n.setSingleLine(true);
-            n.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            info.addView(n);
-            TextView meta = new TextView(this);
-            meta.setText(size + "  ·  " + (type.isEmpty() ? "未知类型" : type) + "  ·  " + time
-                    + (from.isEmpty() ? "" : "  ·  " + from));
-            meta.setTextColor(0xFF8B9AB8);
-            meta.setTextSize(11);
-            info.addView(meta);
             row.addView(info, new LinearLayout.LayoutParams(
                     0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+            // ① 标题：文件用文件名，文本直接用内容摘要（一眼能看懂收到了什么）
+            String title = name;
+            if (isText) {
+                String preview = content == null ? "" : content.replace('\n', ' ').trim();
+                title = preview.isEmpty() ? "（空文本）" : preview;
+            }
+            TextView t1 = new TextView(this);
+            t1.setText(title);
+            t1.setTextColor(0xFFE4EDFF);
+            t1.setTextSize(14);
+            t1.setTypeface(null, Typeface.BOLD);
+            t1.setSingleLine(true);
+            t1.setMaxLines(1);
+            t1.setEllipsize(TextUtils.TruncateAt.END);
+            info.addView(t1);
+
+            // ② 类型 · 大小
+            TextView t2 = new TextView(this);
+            t2.setText(meta[0] + " · " + (TextUtils.isEmpty(size) ? "—" : size));
+            t2.setTextColor(0xFF8B9AB8);
+            t2.setTextSize(11.5f);
+            t2.setSingleLine(true);
+            t2.setPadding(0, dp(4), 0, 0);
+            info.addView(t2);
+
+            // ③ 时间 · 来源
+            TextView t3 = new TextView(this);
+            t3.setText(time + (TextUtils.isEmpty(from) ? "" : " · 来自 " + from));
+            t3.setTextColor(0xFF6C7B98);
+            t3.setTextSize(11);
+            t3.setSingleLine(true);
+            t3.setEllipsize(TextUtils.TruncateAt.END);
+            t3.setPadding(0, dp(3), 0, 0);
+            info.addView(t3);
+
+            TextView act = new TextView(this);
+            act.setText(isText ? "查看 ›" : "打开 ›");
+            act.setTextColor(0xFF54D6FF);
+            act.setTextSize(11.5f);
+            act.setPadding(dp(10), 0, 0, 0);
+            act.setVisibility(historyMultiMode ? View.GONE : View.VISIBLE);  // 多选时只看勾选
+            row.addView(act);
 
             row.setOnClickListener(v -> {
                 if (historyMultiMode) {
@@ -1273,7 +1881,7 @@ public class MainActivity extends Activity {
                     renderHistory();
                     updateDeleteBar();
                 } else {
-                    if ("text".equals(kind)) {
+                    if (isText) {
                         showTextViewDialog(content, from);
                     } else {
                         openReceivedFile(path, type);
@@ -1563,7 +2171,7 @@ public class MainActivity extends Activity {
                     Thread.sleep(700);
                 }
                 if (state == -1) {
-                    msg = "对方拒绝接收或未在 3 分钟内确认";
+                    msg = "对方拒绝接收，或已离开互传页面（本次投送取消）";
                 } else if (state == 1) {
                     byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
                     String resp = http(base + "/upload?token=" + enc(token) + "&kind=text",
@@ -1576,13 +2184,17 @@ public class MainActivity extends Activity {
             }
             final String fMsg = msg;
             final boolean fOk = ok;
+            Logs.i("Transfer", "文本投送" + (ok ? "成功" : "失败") + "：" + msg);
             main.post(() -> {
+                // 用户可能已经返回上一页：不要把他拽回投送页，只在还停留时刷新
+                boolean onTextPage = transferTextView != null
+                        && transferTextView.getVisibility() == View.VISIBLE;
                 transferTextSendBtn.setEnabled(true);
                 transferTextStatus.setText(fMsg == null ? "已结束" : fMsg);
                 toast(fMsg == null ? "已结束" : fMsg);
                 if (fOk) {
                     transferTextInput.setText("");
-                    showTransferHome();
+                    if (onTextPage) showTransferHome();
                 }
             });
         }, "pd-transfer-text").start();
@@ -1729,6 +2341,14 @@ public class MainActivity extends Activity {
             toast("已确认接收");
         });
         dlg.setOnCancelListener(d -> TransferService.respond(token, false));
+        dlg.setOnDismissListener(d -> {
+            if (receiveDialog == dlg) receiveDialog = null;
+        });
+        // 上一个请求还挂着就作废它，避免弹窗排队叠着弹
+        if (receiveDialog != null && receiveDialog.isShowing()) {
+            receiveDialog.cancel();
+        }
+        receiveDialog = dlg;
         try { dlg.show(); } catch (Throwable ignore) { }
     }
 
@@ -1788,9 +2408,17 @@ public class MainActivity extends Activity {
         } catch (Throwable ignore) { }
     }
 
-    /** 通知点击唤醒应用：解析互传参数并弹确认 / 查看文本。 */
+    /** 通知点击唤醒应用：解析互传参数并弹确认 / 查看文本 / 继续安装更新包。 */
     private void handleTransferIntent(Intent intent) {
         if (intent == null) return;
+        String installPath = intent.getStringExtra("install_apk");
+        if (installPath != null) {
+            intent.removeExtra("install_apk");
+            pendingInstall = null;
+            Logs.i("Update", "从通知进入安装：" + installPath);
+            installApk(new File(installPath));
+            return;
+        }
         String token = intent.getStringExtra("transfer_token");
         if (token != null) {
             showReceiveDialog(token, intent.getStringExtra("transfer_name"),
@@ -1864,7 +2492,8 @@ public class MainActivity extends Activity {
             } catch (Exception ignored) { }
         }
         try {
-            if (!TextUtils.isEmpty(name)) hit.put("n", name);
+            // 用户改过名的设备保留自定义名，不被网页上报的电脑名覆盖
+            if (!TextUtils.isEmpty(name) && !hit.optBoolean("u")) hit.put("n", name);
             hit.put("t", System.currentTimeMillis());
         } catch (Exception ignored) { }
         out.put(hit);
@@ -1899,8 +2528,14 @@ public class MainActivity extends Activity {
             try {
                 org.json.JSONObject d = arr.getJSONObject(i);
                 if (addr.equals(d.optString("a"))) {
-                    if (TextUtils.isEmpty(newName)) d.remove("n");
-                    else d.put("n", newName.trim());
+                    if (TextUtils.isEmpty(newName)) {
+                        d.remove("n");
+                        d.remove("u");
+                    } else {
+                        d.put("n", newName.trim());
+                        // 标记为用户自定义名：之后网页上报的电脑名不再覆盖它
+                        d.put("u", true);
+                    }
                 }
                 out.put(d);
             } catch (Exception ignored) { }
@@ -1909,7 +2544,7 @@ public class MainActivity extends Activity {
         renderDevices();
     }
 
-    /** 渲染首页设备卡片；长按删除。 */
+    /** 渲染首页设备卡片：名称 + 在线状态 + 地址；长按改名/删除。 */
     private void renderDevices() {
         if (deviceList == null) return;
         deviceList.removeAllViews();
@@ -1932,7 +2567,7 @@ public class MainActivity extends Activity {
                 row.setOrientation(LinearLayout.HORIZONTAL);
                 row.setGravity(Gravity.CENTER_VERTICAL);
                 row.setBackgroundResource(R.drawable.bg_card);
-                row.setPadding(dp(18), dp(16), dp(14), dp(16));
+                row.setPadding(dp(18), dp(15), dp(14), dp(15));
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.MATCH_PARENT,
                         LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -1951,16 +2586,38 @@ public class MainActivity extends Activity {
                 title.setTextColor(0xFFEAF1FF);
                 title.setTextSize(15);
                 title.setTypeface(null, Typeface.BOLD);
+                // 名称过长时单行省略，完整名字可在长按改名里看到
                 title.setSingleLine(true);
+                title.setMaxLines(1);
+                title.setEllipsize(TextUtils.TruncateAt.END);
                 info.addView(title);
 
+                LinearLayout metaRow = new LinearLayout(this);
+                metaRow.setOrientation(LinearLayout.HORIZONTAL);
+                metaRow.setGravity(Gravity.CENTER_VERTICAL);
+                metaRow.setPadding(0, dp(7), 0, 0);
+                info.addView(metaRow);
+
+                TextView chip = new TextView(this);
+                chip.setTextSize(10);
+                chip.setTypeface(null, Typeface.BOLD);
+                chip.setPadding(dp(8), dp(2), dp(8), dp(2));
+                chip.setTag("st:" + addr);
+                Integer cached = onlineState.get(addr);
+                applyStatusChip(chip, cached == null ? 0 : cached);
+                metaRow.addView(chip);
+
+                String shown = addr.replace("http://", "").replace("https://", "");
                 TextView sub = new TextView(this);
-                sub.setText((wan ? "公网 · " : "局域网 · ") + addr);
+                sub.setText((wan ? "公网 " : "局域网 ") + shown);
                 sub.setTextColor(0xFF8B9AB8);
                 sub.setTextSize(11);
-                sub.setPadding(0, dp(4), 0, 0);
                 sub.setSingleLine(true);
-                info.addView(sub);
+                sub.setEllipsize(TextUtils.TruncateAt.END);
+                LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                        0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                slp.leftMargin = dp(8);
+                metaRow.addView(sub, slp);
 
                 TextView go = new TextView(this);
                 go.setText("连接 ›");
@@ -1978,20 +2635,136 @@ public class MainActivity extends Activity {
                     return true;
                 });
                 deviceList.addView(row);
+
+                // 卡片渲染后异步探一次在线状态（不阻塞界面）
+                probeOnline(addr);
             } catch (Exception ignored) { }
         }
+    }
+
+    /** 在线状态胶囊：0=检测中 1=在线 2=离线。 */
+    private void applyStatusChip(TextView tv, int st) {
+        if (tv == null) return;
+        if (st == 1) {
+            tv.setText("● 在线");
+            tv.setTextColor(0xFF6EE7A0);
+            tv.setBackgroundResource(R.drawable.bg_pill_ok);
+        } else if (st == 2) {
+            tv.setText("● 离线");
+            tv.setTextColor(0xFF93A2BE);
+            tv.setBackgroundResource(R.drawable.bg_pill_off);
+        } else {
+            tv.setText("● 检测中");
+            tv.setTextColor(0xFFE8C77A);
+            tv.setBackgroundResource(R.drawable.bg_pill_wait);
+        }
+    }
+
+    /**
+     * 探测一台电脑是否在线：请求 /api/info（无需配对），1.5 秒超时。
+     * 结果写缓存并只更新对应卡片上的胶囊，不重建整个列表（避免闪烁/打断长按）。
+     */
+    private void probeOnline(final String addr) {
+        if (TextUtils.isEmpty(addr)) return;
+        if (!onlineProbing.add(addr)) return;
+        new Thread(() -> {
+            boolean ok;
+            try {
+                java.net.HttpURLConnection c =
+                        (java.net.HttpURLConnection) new java.net.URL(addr + "/api/info").openConnection();
+                c.setConnectTimeout(1500);
+                c.setReadTimeout(1500);
+                c.setRequestMethod("GET");
+                int code = c.getResponseCode();
+                c.disconnect();
+                ok = code >= 200 && code < 500;
+            } catch (Exception e) {
+                ok = false;   // 离线是常态，不写日志（否则每轮探测都会刷一条）
+            }
+            final boolean online = ok;
+            onlineProbing.remove(addr);
+            onlineState.put(addr, online ? 1 : 2);
+            if (isFinishing() || isDestroyed()) return;
+            main.post(() -> {
+                if (deviceList == null) return;
+                android.view.View v = deviceList.findViewWithTag("st:" + addr);
+                if (v instanceof TextView) applyStatusChip((TextView) v, online ? 1 : 2);
+            });
+        }, "pd-probe").start();
+    }
+
+    private void probeAllDevices() {
+        org.json.JSONArray arr = loadDevices();
+        for (int i = 0; i < arr.length(); i++) {
+            try { probeOnline(arr.getJSONObject(i).optString("a")); } catch (Exception ignore) { }
+        }
+    }
+
+    private final Runnable homeProbeTick = new Runnable() {
+        @Override
+        public void run() {
+            if (!homeProbing) return;
+            probeAllDevices();
+            main.postDelayed(this, 8000);
+        }
+    };
+
+    private void startHomeProbe() {
+        if (homeProbing) {
+            probeAllDevices();
+            return;
+        }
+        homeProbing = true;
+        main.post(homeProbeTick);
+    }
+
+    private void stopHomeProbe() {
+        homeProbing = false;
+        main.removeCallbacks(homeProbeTick);
     }
 
     private int dp(int v) {
         return Math.round(v * getResources().getDisplayMetrics().density);
     }
 
+    /** 纯版本号（去掉 -beta 后缀），用于版本比较与更新检测。 */
     private String appVersion() {
+        String v = appVersionLabel();
+        return v.replaceFirst("-.*$", "");
+    }
+
+    /** 展示用版本号：本地测试包为 1.0.43-beta，正式包为 1.0.43。 */
+    private String appVersionLabel() {
         try {
-            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            String v = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            return v == null || v.isEmpty() ? "0.0.0" : v;
         } catch (PackageManager.NameNotFoundException e) {
             return "0.0.0";
         }
+    }
+
+    /** 展示用版本号：测试包只显示 1.0.43，BETA 交给旁边的徽标表达，避免重复。 */
+    private String versionForDisplay() {
+        return isBetaBuild() ? appVersion() : appVersionLabel();
+    }
+
+    /** 是否为本地构建的测试包（BETA）：构建渠道由 build.gradle 的 resValue 注入。 */
+    private boolean isBetaBuild() {
+        return "beta".equals(getString(R.string.pd_channel));
+    }
+
+    /** 测试包在全界面打上 BETA 标识，避免与正式发布包混淆。 */
+    private void applyBetaMarks() {
+        boolean beta = isBetaBuild();
+        int vis = beta ? View.VISIBLE : View.GONE;
+        if (betaTag != null) betaTag.setVisibility(vis);
+        if (betaTagHome != null) betaTagHome.setVisibility(vis);
+        if (homeSubtitle != null) {
+            homeSubtitle.setText(beta
+                    ? "掌中桌面 · 测试版（BETA），非正式发布"
+                    : "掌中桌面 · 用手机控制电脑");
+        }
+        myVersion.setText("当前版本 v" + versionForDisplay());
     }
 
     // ---------------- 通用：深色主题确认弹窗（统一样式规范） ----------------
@@ -2279,6 +3052,257 @@ public class MainActivity extends Activity {
         try { f.delete(); } catch (Throwable ignore) { }
     }
 
+    // ---------------- 我的：运行日志（崩溃/报错记录 + 一键导出） ----------------
+
+    /** 刷新「运行日志」卡片：文件数与占用大小。 */
+    private void refreshLogInfo() {
+        if (logSizeText == null) return;
+        try {
+            int count = Logs.fileCount();
+            long bytes = Logs.totalBytes();
+            logSizeText.setText(count == 0
+                    ? "暂无日志"
+                    : count + " 个文件 · " + Logs.human(bytes));
+        } catch (Throwable t) {
+            logSizeText.setText("运行日志");
+        }
+    }
+
+    /**
+     * 日志管理弹窗：说明存储规则 + 当前占用 + 最近崩溃时间，
+     * 左「清空」右「保存到手机」（自动合并全部日志，用户不用挑文件）。
+     */
+    private void showLogPanel() {
+        String crashText = "无";
+        try {
+            long crash = Logs.lastCrashAt();
+            if (crash > 0) {
+                crashText = new SimpleDateFormat("MM-dd HH:mm", Locale.CHINA)
+                        .format(new Date(crash));
+            }
+        } catch (Throwable ignore) { }
+        String msg = "崩溃与报错会自动记录，按天分段保存，最多保留最近 7 天（10 个文件 / 4MB）。\n\n"
+                + "当前：" + Logs.fileCount() + " 个文件，共 " + Logs.human(Logs.totalBytes()) + "\n"
+                + "最近崩溃：" + crashText + "\n\n"
+                + "「保存到手机」会把全部日志合并成一个 txt 存到「下载/PocketDesk」并显示路径，"
+                + "可以直接分享给开发者，不用挑文件。";
+        confirmDialog("运行日志", msg, "保存到手机", "清空", this::saveLogToPhone, this::confirmClearLogs);
+    }
+
+    /** 清空日志二次确认：清完仍有新日志继续记录，不影响使用。 */
+    private void confirmClearLogs() {
+        String size = Logs.human(Logs.totalBytes());
+        confirmDialog("清空运行日志",
+                "将删除全部本地日志（" + size + "）。\n\n"
+                        + "如果准备反馈问题，请先导出再清空。",
+                "清空", () -> {
+                    long removed = Logs.clearAll();
+                    Logs.i("Log", "用户清空了运行日志（" + Logs.human(removed) + "）");
+                    toast("已清空 " + Logs.human(removed) + " 日志");
+                    refreshLogInfo();
+                });
+    }
+
+    /**
+     * 一键导出：合并全部日志成一个 txt → 存到手机「下载/PocketDesk」，
+     * 弹窗显示路径（可复制 / 直接分享）。存不进公共下载目录时退回应用私有目录并说明原因。
+     */
+    private void saveLogToPhone() {
+        File bundle;
+        try {
+            Logs.i("Log", "用户导出运行日志到手机");
+            bundle = Logs.exportBundle(this);
+        } catch (Throwable t) {
+            Logs.e("Log", "生成日志文件失败", t);
+            toast("导出失败：" + (t.getMessage() == null ? t.toString() : t.getMessage()));
+            return;
+        }
+        String[] saved = null;
+        String err = null;
+        try {
+            saved = copyLogToDownloads(bundle);
+        } catch (Throwable t) {
+            err = t.getMessage() == null ? t.toString() : t.getMessage();
+            Logs.w("Log", "保存到下载目录失败：" + err);
+        }
+        if (saved == null) {
+            showLogSavedDialog("应用私有目录（数据线可取）",
+                    bundle.getAbsolutePath(), bundle, err);
+            return;
+        }
+        Logs.i("Log", "日志已保存：" + saved[1]);
+        showLogSavedDialog(saved[0], saved[1], bundle, null);
+    }
+
+    /** 复制到手机「下载/PocketDesk」，返回 {界面显示路径, 绝对路径}。 */
+    private String[] copyLogToDownloads(File src) throws Exception {
+        String fileName = src.getName();
+        if (Build.VERSION.SDK_INT >= 29) {
+            // Android 10+ 走 MediaStore，不需要存储权限，文件管理里能直接看到
+            ContentValues cv = new ContentValues();
+            cv.put(MediaStore.MediaColumns.DISPLAY_NAME, fileName);
+            cv.put(MediaStore.MediaColumns.MIME_TYPE, "text/plain");
+            cv.put(MediaStore.MediaColumns.RELATIVE_PATH,
+                    Environment.DIRECTORY_DOWNLOADS + "/PocketDesk");
+            Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+            if (uri == null) throw new java.io.IOException("系统未返回保存位置");
+            java.io.OutputStream os = getContentResolver().openOutputStream(uri);
+            if (os == null) throw new java.io.IOException("无法写入文件");
+            try {
+                copyStream(new java.io.FileInputStream(src), os);
+            } finally {
+                try { os.close(); } catch (Throwable ignore) { }
+            }
+            return new String[]{"下载/PocketDesk/" + fileName,
+                    Environment.getExternalStorageDirectory()
+                            + "/Download/PocketDesk/" + fileName};
+        }
+        File dir = new File(Environment.getExternalStoragePublicDirectory(
+                Environment.DIRECTORY_DOWNLOADS), "PocketDesk");
+        if (!dir.exists() && !dir.mkdirs()) throw new java.io.IOException("无法创建下载目录");
+        File dst = new File(dir, fileName);
+        java.io.OutputStream os = new java.io.FileOutputStream(dst);
+        try {
+            copyStream(new java.io.FileInputStream(src), os);
+        } finally {
+            try { os.close(); } catch (Throwable ignore) { }
+        }
+        return new String[]{"下载/PocketDesk/" + fileName, dst.getAbsolutePath()};
+    }
+
+    private void copyStream(java.io.InputStream in, java.io.OutputStream out) throws Exception {
+        try {
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            out.flush();
+        } finally {
+            try { in.close(); } catch (Throwable ignore) { }
+        }
+    }
+
+    /** 保存结果弹窗：路径可复制，也能直接分享文件。 */
+    private void showLogSavedDialog(String shownPath, String absPath, File file, String err) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackgroundResource(R.drawable.bg_card);
+        int p = dp(20);
+        box.setPadding(p, dp(22), p, dp(16));
+
+        TextView title = new TextView(this);
+        title.setText(err == null ? "日志已保存到手机" : "日志已生成");
+        title.setTextColor(0xFFE9F0FF);
+        title.setTextSize(16);
+        title.setTypeface(null, Typeface.BOLD);
+        box.addView(title);
+
+        TextView tip = new TextView(this);
+        tip.setText(err == null
+                ? "在「文件管理 → 下载 → PocketDesk」里可以找到这个文件，也可以直接分享给开发者。"
+                : "系统没让写进下载目录（" + err + "），文件留在应用私有目录，用数据线可以取。");
+        tip.setTextColor(0xFFB9C7E4);
+        tip.setTextSize(12);
+        tip.setLineSpacing(dp(3), 1f);
+        tip.setPadding(0, dp(8), 0, dp(10));
+        box.addView(tip);
+
+        TextView path = new TextView(this);
+        String fileName = file.getName();
+        String dir = absPath.endsWith(fileName)
+                ? absPath.substring(0, absPath.length() - fileName.length()) : shownPath;
+        if (dir.endsWith("/")) dir = dir.substring(0, dir.length() - 1);
+        path.setText("文件名：" + fileName + "\n位置：" + dir + "\n完整路径：" + absPath);
+        path.setTextColor(0xFF9EE7FF);
+        path.setTextSize(11.5f);
+        path.setTextIsSelectable(true);
+        path.setBackgroundResource(R.drawable.bg_field);
+        path.setPadding(dp(12), dp(10), dp(12), dp(10));
+        path.setLineSpacing(dp(4), 1f);
+        box.addView(path);
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(44));
+        rlp.topMargin = dp(14);
+        box.addView(row, rlp);
+
+        Button share = new Button(this);
+        share.setText("分享");
+        share.setTextSize(13);
+        share.setBackgroundResource(R.drawable.btn_primary);
+        share.setTextColor(0xFF07101E);
+        share.setTypeface(null, Typeface.BOLD);
+        row.addView(share, new LinearLayout.LayoutParams(0, dp(44), 1f));
+
+        Button copy = new Button(this);
+        copy.setText("复制路径");
+        copy.setTextSize(13);
+        copy.setBackgroundResource(R.drawable.btn_secondary);
+        copy.setTextColor(0xFFFFFFFF);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, dp(44), 1f);
+        clp.leftMargin = dp(8);
+        row.addView(copy, clp);
+
+        Button close = new Button(this);
+        close.setText("关闭");
+        close.setTextSize(13);
+        close.setBackgroundResource(R.drawable.btn_secondary);
+        close.setTextColor(0xFFFFFFFF);
+        LinearLayout.LayoutParams xlp = new LinearLayout.LayoutParams(0, dp(44), 1f);
+        xlp.leftMargin = dp(8);
+        row.addView(close, xlp);
+
+        final AlertDialog dlg = new AlertDialog.Builder(this).setView(box).create();
+        styleDialogWindow(dlg);
+        share.setOnClickListener(v -> {
+            dlg.dismiss();
+            shareLogFile(file);
+        });
+        copy.setOnClickListener(v -> {
+            copyToClipboard(absPath);
+            toast("路径已复制");
+        });
+        close.setOnClickListener(v -> dlg.dismiss());
+        try { dlg.show(); } catch (Throwable ignore) { }
+    }
+
+    /** 走系统分享面板把日志文件发出去（微信 / QQ / 邮件）。 */
+    private void shareLogFile(File out) {
+        try {
+            Uri uri = FileProvider.getUriForFile(this, "com.pocketdesk.app.fileprovider", out);
+            Intent send = new Intent(Intent.ACTION_SEND);
+            send.setType("text/plain");
+            send.putExtra(Intent.EXTRA_STREAM, uri);
+            send.putExtra(Intent.EXTRA_SUBJECT, "PocketDesk 运行日志");
+            send.putExtra(Intent.EXTRA_TEXT,
+                    "PocketDesk " + appVersionLabel() + " 运行日志（附件）");
+            send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            send.setClipData(android.content.ClipData.newRawUri("log", uri));
+            startActivity(Intent.createChooser(send, "分享运行日志"));
+        } catch (Throwable t) {
+            Logs.e("Log", "拉起分享失败", t);
+            toast("没有可用的分享应用，可到「下载/PocketDesk」里手动发送");
+        }
+    }
+
+    private CharSequence readTextFile(File f) {
+        if (f == null || !f.exists()) return "";
+        java.io.FileInputStream in = null;
+        try {
+            in = new java.io.FileInputStream(f);
+            byte[] buf = new byte[(int) Math.min(f.length(), 512 * 1024)];
+            int off = 0;
+            int n;
+            while (off < buf.length && (n = in.read(buf, off, buf.length - off)) > 0) off += n;
+            return new String(buf, 0, off, StandardCharsets.UTF_8);
+        } catch (Throwable t) {
+            return "";
+        } finally {
+            if (in != null) try { in.close(); } catch (Throwable ignore) { }
+        }
+    }
+
     // ---------------- 我的：GitHub 版本检查与更新 ----------------
 
     private int verCmp(String a, String b) {
@@ -2467,7 +3491,7 @@ public class MainActivity extends Activity {
         box.addView(title);
 
         TextView sub = new TextView(this);
-        sub.setText("当前 v" + appVersion() + " → 新版本 v" + ver);
+        sub.setText("当前 v" + appVersionLabel() + " → 新版本 v" + ver);
         sub.setTextColor(0xFF8B9AB8);
         sub.setTextSize(13);
         sub.setPadding(0, dp(8), 0, 0);
@@ -2528,6 +3552,36 @@ public class MainActivity extends Activity {
         dlg.show();
     }
 
+    /** 取本机当前局域网 IPv4（优先 Wi-Fi），用于把发现结果按同网段排前。 */
+    private String localLanIpv4() {
+        String fallback = null;
+        try {
+            java.util.Enumeration<java.net.NetworkInterface> nis =
+                    java.net.NetworkInterface.getNetworkInterfaces();
+            while (nis != null && nis.hasMoreElements()) {
+                java.net.NetworkInterface ni = nis.nextElement();
+                String name = ni.getName() == null ? "" : ni.getName().toLowerCase();
+                if (!ni.isUp() || ni.isLoopback()) continue;
+                boolean wifi = name.startsWith("wlan");
+                boolean virtual = name.startsWith("tun") || name.startsWith("ppp")
+                        || name.startsWith("clash") || name.startsWith("utun");
+                if (virtual) continue;
+                java.util.Enumeration<java.net.InetAddress> addrs = ni.getInetAddresses();
+                while (addrs.hasMoreElements()) {
+                    java.net.InetAddress a = addrs.nextElement();
+                    if (!(a instanceof java.net.Inet4Address) || a.isLoopbackAddress()) continue;
+                    String ip = a.getHostAddress();
+                    if (ip == null || ip.startsWith("169.254.") || ip.startsWith("198.18.")) continue;
+                    if (wifi) return ip;
+                    if (fallback == null) fallback = ip;
+                }
+            }
+        } catch (Exception ignored) {
+            // 拿不到就退化为「不排序」
+        }
+        return fallback;
+    }
+
     private void discover() {
         Button btn = findViewById(R.id.discoverBtn);
         btn.setEnabled(false);
@@ -2581,15 +3635,29 @@ public class MainActivity extends Activity {
                     }
                 }
             } catch (IOException e) {
+                Logs.e("Net", "局域网发现失败", e);
                 main.post(() -> statusText.setText("搜索失败：" + e.getMessage()));
             } finally {
                 if (socket != null) socket.close();
             }
 
             final List<String> result = found;
+            // 与本机同网段的地址排前面：电脑可能同时插了以太网(192.168.1.x)和 Wi-Fi(192.168.31.x)，
+            // 手机接 Wi-Fi 时默认应连同一网段那个，否则会选中连不上的网卡地址。
+            final String selfIp = localLanIpv4();
+            if (selfIp != null && selfIp.contains(".")) {
+                final String prefix = "http://" + selfIp.substring(0, selfIp.lastIndexOf('.') + 1);
+                java.util.Collections.sort(result, (a, b) -> {
+                    boolean sa = a.startsWith(prefix);
+                    boolean sb = b.startsWith(prefix);
+                    if (sa == sb) return 0;
+                    return sa ? -1 : 1;
+                });
+            }
             main.post(() -> {
                 btn.setEnabled(true);
                 discoverProgress.setVisibility(android.view.View.GONE);
+                Logs.i("Net", "自动发现返回 " + result.size() + " 个地址：" + result);
                 if (result.isEmpty()) {
                     statusText.setText("没有找到电脑。请确认电脑端服务已启动，\n且手机与电脑在同一 Wi-Fi；也可手动输入地址。");
                     Toast.makeText(MainActivity.this, "未发现电脑，请手动输入地址", Toast.LENGTH_LONG).show();

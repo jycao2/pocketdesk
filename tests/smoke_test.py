@@ -8,6 +8,7 @@ import json
 import os
 import socket
 import struct
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -93,7 +94,20 @@ def main() -> None:
 
     status, body, _ = req("/api/pair", "POST", {"code": secret["code"]})
     paired = json.loads(body)
-    check("正确配对码返回令牌", status == 200 and paired.get("token") == token)
+    # 配对是异步的：先拿 ticket，再轮询状态（命令行模式无界面，会自动同意）
+    ticket = paired.get("ticket", "")
+    state = None
+    for _ in range(50):
+        if not ticket:
+            break
+        st, sb, _ = req("/api/pair/status?ticket=" + ticket)
+        state = json.loads(sb)
+        if state.get("state") != "pending":
+            break
+        time.sleep(0.1)
+    check("正确配对码换取令牌",
+          status == 200 and bool(ticket) and (state or {}).get("token") == token,
+          str(state))
 
     status, body, _ = req("/api/check", token=token)
     check("令牌校验通过", status == 200)

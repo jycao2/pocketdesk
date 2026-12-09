@@ -10,14 +10,23 @@ android {
         applicationId 'com.pocketdesk.app'
         minSdk 21  // Android 5.0
         targetSdk 34
-        versionCode 10043
-        versionName '1.0.43'
+        versionCode 10044
+        versionName '1.0.44'
     }
 
     buildTypes {
+        // 渠道标记：release 构建与 CI 正式发布构建（-PpdRelease=1）标记为 release；
+        // 其余（本地 assembleDebug 打的测试包）标记为 beta，版本名带 -beta 后缀。
+        def ciRelease = project.hasProperty('pdRelease')
+
+        debug {
+            versionNameSuffix ciRelease ? '' : '-beta'
+            resValue 'string', 'pd_channel', ciRelease ? 'release' : 'beta'
+        }
         release {
             minifyEnabled false
             signingConfig signingConfigs.debug
+            resValue 'string', 'pd_channel', 'release'
         }
     }
 
