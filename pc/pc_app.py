@@ -3523,6 +3523,16 @@ def _wait_single_instance(after_update: bool) -> bool:
 def main() -> None:
     after_update = "--after-update" in sys.argv
     if not _wait_single_instance(after_update):
+        if after_update:
+            # 升级重启是脱离终端拉起的，静默 return 等于「升级完窗口凭空消失」。
+            # 旧进程可能还卡在关闭某个传输/杀软扫描里，明确告诉用户怎么办。
+            app = QApplication(sys.argv)
+            QMessageBox.warning(
+                None, "PocketDesk",
+                "旧版本还没有完全退出（可能有正在进行的传输）。\n"
+                "请等十几秒后重新打开 PocketDesk；若一直打不开，"
+                "在任务管理器里结束 PocketDesk 进程再启动。")
+            return
         srv.log("已有 PocketDesk 在运行，本窗口已唤起原窗口")
         return
     _cleanup_update_leftovers()
@@ -3535,6 +3545,17 @@ def main() -> None:
     win.show()
     if "--autostart" in sys.argv or api.config["autostart"]:
         result = api.start(int(api.config["port"]))
+        if not result.get("ok") and after_update and result.get("alt"):
+            # 刚替换完文件重启：旧进程可能还在关闭 socket 的几毫秒里，
+            # 这时探测会误报「端口被占用」。给端口一点释放时间，别让升级后的
+            # 第一次启动就弹一个吓人的占用提示。
+            deadline = time.time() + 6
+            while not result.get("ok") and time.time() < deadline:
+                time.sleep(0.4)
+                result = api.start(int(api.config["port"]))
+                if result.get("ok"):
+                    _ulog("端口在等待后释放，服务已正常启动")
+                    break
         if not result.get("ok"):
             srv.log("自动启动失败: " + str(result.get("message")))
             # 自动启动也会失败（典型是上次没退干净、端口被占），同样给出一键引导
