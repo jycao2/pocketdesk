@@ -119,6 +119,12 @@ python mobile/build_apk.py  # 调用本机 Gradle 构建产出 PocketDesk-beta.a
 > 本地构建是 **beta 测试包**：版本名带 `-beta`（如 `1.0.43-beta`），首页标题与「我的」页显示 BETA 角标。
 > CI 发布构建（`PD_RELEASE=1`）产出 `PocketDesk.apk`，版本名与界面文案都和原来完全一致，不带任何 beta 标记。
 
+> **签名**：所有包都必须用同一个密钥签名，否则装过旧版的手机无法覆盖安装（安装器报「与已安装应用签名不同」）。
+> 密钥放在 `~/.pocketdesk/pocketdesk-release.jks`，密码写 `~/.pocketdesk/android-signing.properties`
+> （`storeFile` / `storePassword` / `keyAlias` / `keyPassword`），或改用 `PD_ANDROID_STORE_FILE`、
+> `PD_ANDROID_STORE_PASSWORD`、`PD_ANDROID_KEY_ALIAS`、`PD_ANDROID_KEY_PASSWORD` 环境变量。
+> 都没有时退回 debug 签名，只能本地调试，产物装不进正式版；CI 会校验签名指纹并在不匹配时直接失败。
+
 图标统一由 `make_icons.py` 生成（PC ico + Android 桌面/自适应图标）。
 
 ### 控制台调试模式
@@ -163,6 +169,7 @@ pocketdesk/
 - **服务已启动但手机找不到**：运行 `pc/allow_firewall.bat`（管理员）；或确认手机/电脑未开 VPN
 - **手机提示「电脑端未及时确认」**：电脑端此时会弹出「配对请求」窗口，90 秒内未点「允许配对」即判为超时（超时与拒绝分开提示），在手机上重新点「连接」再配一次即可
 - **Android 安装提示未知来源**：允许「安装未知来源应用」，或数据线连接后 `adb install PocketDesk.apk`；小米/红米等机型在系统安装界面还会多一步「安全提醒 / 未备案提示」，勾选「已了解此应用未经安全检测」后点「继续更新」即可
+- **升级时提示「安装失败(-7) / 与已安装应用签名不同」**：v1.0.44 及更早的安装包用的是构建时临时生成的调试签名，每个版本签名都不一样，系统因此拒绝覆盖安装。从 **v1.0.45** 起改用固定签名，**卸载旧版后装一次 v1.0.45**，之后的应用内升级就能正常覆盖（只需这一次）
 - **手机端怎么把日志发出来**：App 内「我的 → 运行日志」会显示当前占用与最近崩溃时间，点「保存到手机」把最近 7 天日志合并成一个 txt 存到手机「下载/PocketDesk」（Android 10+ 走 MediaStore，不需要存储权限），弹窗里会显示文件名和完整路径，可复制路径或直接分享给开发者；也可以直接用数据线取 `Android/data/com.pocketdesk.app/files/logs/`
 - **设置保存在哪**：`~/.pocketdesk/gui.json`；配对凭据在 `~/.pocketdesk/secret.json`
 

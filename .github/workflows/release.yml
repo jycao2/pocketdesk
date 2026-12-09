@@ -244,11 +244,27 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x mobile/android/gradlew
 
+      # 每次 runner 都是新虚拟机，debug keystore 每次重新生成 → 签名各不相同，
+      # 上一版装的 APK 直接报「与已安装应用签名不同」。正式包必须用固定密钥签名。
+      - name: Restore release signing keystore
+        env:
+          PD_KEYSTORE_B64: ${{ secrets.PD_ANDROID_KEYSTORE_B64 }}
+        run: |
+          if [ -z "$PD_KEYSTORE_B64" ]; then
+            echo "::error::缺少 secret PD_ANDROID_KEYSTORE_B64：拒绝产出 debug 签名的正式包（会导致用户无法覆盖升级）"
+            exit 1
+          fi
+          printf '%s' "$PD_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/pocketdesk-release.jks"
+          echo "PD_ANDROID_STORE_FILE=$RUNNER_TEMP/pocketdesk-release.jks" >> "$GITHUB_ENV"
+
       - name: Build APK
         env:
           PD_SKIP_BUMP: '1'
           PD_RELEASE: '1'
           PYTHONIOENCODING: 'utf-8'
+          PD_ANDROID_STORE_PASSWORD: ${{ secrets.PD_ANDROID_STORE_PASSWORD }}
+          PD_ANDROID_KEY_ALIAS: pocketdesk
+          PD_ANDROID_KEY_PASSWORD: ${{ secrets.PD_ANDROID_KEY_PASSWORD }}
         run: python mobile/build_apk.py
 
       - name: Rename artifact
@@ -256,6 +272,20 @@ jobs:
           v=$(tr -d '[:space:]' < VERSION)
           mv PocketDesk.apk "PocketDesk-v$v-android.apk"
           echo "artifact: PocketDesk-v$v-android.apk"
+
+      # 签名指纹写死在 workflow 里：换密钥或漏配 secret 时这里会失败，避免又发一个装不上的包
+      - name: Verify APK signature
+        run: |
+          v=$(tr -d '[:space:]' < VERSION)
+          apk="PocketDesk-v$v-android.apk"
+          signer=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          got=$("$signer" verify --print-certs "$apk" | awk -F': ' '/SHA-256 digest/{print $2; exit}')
+          echo "APK cert SHA-256: $got"
+          expected="13a609ed75eb434c37c38464f7ca5a5b3aa1804643d1c1d9239de02e5a465e38"
+          if [ "$got" != "$expected" ]; then
+            echo "::error::APK 签名不是正式密钥（期望 $expected），用户将无法覆盖升级"
+            exit 1
+          fi
 
       - uses: actions/upload-artifact@v4
         with:

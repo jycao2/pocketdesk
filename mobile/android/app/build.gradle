@@ -2,6 +2,35 @@ plugins {
     id 'com.android.application'
 }
 
+// 签名密钥：所有包（本机 beta、CI 正式包）必须用同一个密钥，
+// 否则系统会以 INSTALL_FAILED_UPDATE_INCOMPATIBLE（安装器显示「与已安装应用签名不同」）拒绝升级。
+// 取值顺序：-P 参数 > 环境变量 > 用户目录下的 android-signing.properties。
+// 三者都没有时退回 debug 签名，只允许本地调试，不能发布。
+def signProps = new Properties()
+def signPropsFile = new File(System.getProperty('user.home'), '.pocketdesk/android-signing.properties')
+if (signPropsFile.isFile()) {
+    signPropsFile.withInputStream { signProps.load(it) }
+}
+def pdStorePath = project.findProperty('pdStoreFile')
+        ?: System.getenv('PD_ANDROID_STORE_FILE')
+        ?: signProps.getProperty('storeFile')
+def pdStorePass = project.findProperty('pdStorePassword')
+        ?: System.getenv('PD_ANDROID_STORE_PASSWORD')
+        ?: signProps.getProperty('storePassword')
+def pdKeyAlias = project.findProperty('pdKeyAlias')
+        ?: System.getenv('PD_ANDROID_KEY_ALIAS')
+        ?: signProps.getProperty('keyAlias')
+        ?: 'pocketdesk'
+def pdKeyPass = project.findProperty('pdKeyPassword')
+        ?: System.getenv('PD_ANDROID_KEY_PASSWORD')
+        ?: signProps.getProperty('keyPassword')
+def pdStoreFile = pdStorePath ? file(pdStorePath) : null
+def hasPdSigning = pdStoreFile != null && pdStoreFile.isFile() && pdStorePass && pdKeyPass
+if (!hasPdSigning) {
+    logger.warn('[PocketDesk] 未找到正式签名密钥，本次构建使用 debug 签名：' +
+            '产物无法覆盖安装正式版，请配置 ~/.pocketdesk/android-signing.properties 或 PD_ANDROID_STORE_* 环境变量')
+}
+
 android {
     namespace 'com.pocketdesk.app'
     compileSdk 34
@@ -10,8 +39,19 @@ android {
         applicationId 'com.pocketdesk.app'
         minSdk 21  // Android 5.0
         targetSdk 34
-        versionCode 10044
-        versionName '1.0.44'
+        versionCode 10045
+        versionName '1.0.45'
+    }
+
+    signingConfigs {
+        if (hasPdSigning) {
+            release {
+                storeFile pdStoreFile
+                storePassword pdStorePass
+                keyAlias pdKeyAlias
+                keyPassword pdKeyPass
+            }
+        }
     }
 
     buildTypes {
@@ -22,10 +62,14 @@ android {
         debug {
             versionNameSuffix ciRelease ? '' : '-beta'
             resValue 'string', 'pd_channel', ciRelease ? 'release' : 'beta'
+            // CI 打的是 assembleDebug，签名必须和正式包一致，否则下一版装不上
+            if (hasPdSigning) {
+                signingConfig signingConfigs.release
+            }
         }
         release {
             minifyEnabled false
-            signingConfig signingConfigs.debug
+            signingConfig hasPdSigning ? signingConfigs.release : signingConfigs.debug
             resValue 'string', 'pd_channel', 'release'
         }
     }
