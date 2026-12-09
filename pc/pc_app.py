@@ -13,6 +13,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.request
 import webbrowser
 from pathlib import Path
@@ -898,6 +899,20 @@ def fetch_latest_release(timeout: int = 10) -> dict | None:
     ver = info["version"]
     base = f"https://github.com/{GH_REPO}/releases/download/{info['tag']}"
     pc_name = _pc_asset_name(ver)
+    assets = info.get("assets") or []
+    if pc_name:
+        # Release 刚建好、安装包还在上传时，资产里还没有这个 exe：
+        # 此时绝不能提示更新，否则用户一点下载就是 404（v1.0.46 发版时踩过）。
+        if assets:
+            if pc_name not in assets:
+                srv.log("更新检查：", info["tag"], "的 PC 安装包尚未上传完成，本次不提示")
+                return None
+        else:
+            # atom 兜底拿不到资产列表，只能 HEAD 探一下
+            checker = getattr(srv, "_asset_ready", None)
+            if callable(checker) and not checker(f"{base}/{pc_name}"):
+                srv.log("更新检查：", info["tag"], "的 PC 安装包暂时下载不了，本次不提示")
+                return None
     return {
         "tag": info["tag"],
         "ver": ver,
@@ -950,6 +965,11 @@ class UpdateDownloadWorker(QThread):
                 self.done.emit(False, f"下载不完整（{got}/{total} 字节），请重试")
                 return
             self.done.emit(True, str(self._dest))
+        except urllib.error.HTTPError as exc:  # noqa: PERF203 — 404 单独给人话
+            if exc.code == 404:
+                self.done.emit(False, "新版本的安装包还没上传完成（404），稍后点「检查更新」重试")
+            else:
+                self.done.emit(False, f"下载失败：HTTP {exc.code}")
         except Exception as exc:  # noqa: BLE001
             self.done.emit(False, str(exc))
 

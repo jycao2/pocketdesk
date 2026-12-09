@@ -174,32 +174,59 @@ def _md_to_plain(md: str) -> str:
     return text
 
 
+def _asset_ready(url: str, timeout: int = 8) -> bool:
+    """只发 HEAD 确认安装包真的能下载。
+
+    发版窗口期（Release 刚建、资产还在上传）或草稿状态下，按 tag 拼出来的下载地址会 404。
+    以前这里直接信任 atom 里的版本号，客户端就会「弹窗说有新版 → 一点下载 404」。
+    """
+    try:
+        req = urllib.request.Request(url, method="HEAD",
+                                     headers={"User-Agent": "PocketDesk-Updater"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return 200 <= int(getattr(r, "status", 200) or 200) < 300
+    except Exception:  # noqa: BLE001 — 任何失败都视为「还没准备好」
+        return False
+
+
 def _release_from_atom() -> dict:
-    """GitHub 匿名 API 限流（60 次/小时）时的兜底：解析 releases.atom（不限流）。"""
+    """GitHub 匿名 API 限流（60 次/小时）时的兜底：解析 releases.atom（不限流）。
+
+    逐个 entry 往下找，只返回安装包已经能下载的那个版本：
+    atom 可能比资产上传更早出现新版本，直接取第一条会拿到 404 的地址。
+    """
     import xml.etree.ElementTree as ET
     with urllib.request.urlopen(_gh_request(f"https://github.com/{GH_REPO}/releases.atom")) as r:
         root = ET.fromstring(r.read().decode("utf-8"))
     ns = {"a": "http://www.w3.org/2005/Atom"}
-    entry = root.find("a:entry", ns)
-    if entry is None:
+    entries = root.findall("a:entry", ns)
+    if not entries:
         raise RuntimeError("无发布版本")
-    link = entry.findtext("a:id", default="", namespaces=ns)
-    tag = link.rstrip("/").rsplit("/", 1)[-1] if link else ""
-    ver = tag.lstrip("v")
-    title = entry.findtext("a:title", default="", namespaces=ns).strip()
-    # content 为 HTML，转纯文本（保留标题/列表层级）
-    raw = entry.findtext("a:content", default="", namespaces=ns) or ""
-    notes = _html_to_plain(raw) or title or "暂无更新说明。"
-    base = f"https://github.com/{GH_REPO}/releases/download/{tag}"
-    return {
-        "tag": tag,
-        "version": ver,
-        "notes": notes,
-        "htmlUrl": f"https://github.com/{GH_REPO}/releases/tag/{tag}",
-        "apk": {"name": f"PocketDesk-v{ver}-android.apk",
-                "url": f"{base}/PocketDesk-v{ver}-android.apk",
-                "size": 0},
-    }
+    last_version = ""
+    for entry in entries:
+        link = entry.findtext("a:id", default="", namespaces=ns)
+        tag = link.rstrip("/").rsplit("/", 1)[-1] if link else ""
+        if not tag:
+            continue
+        ver = tag.lstrip("v")
+        last_version = last_version or ver
+        title = entry.findtext("a:title", default="", namespaces=ns).strip()
+        # content 为 HTML，转纯文本（保留标题/列表层级）
+        raw = entry.findtext("a:content", default="", namespaces=ns) or ""
+        notes = _html_to_plain(raw) or title or "暂无更新说明。"
+        base = f"https://github.com/{GH_REPO}/releases/download/{tag}"
+        apk_name = f"PocketDesk-v{ver}-android.apk"
+        if not _asset_ready(f"{base}/{apk_name}"):
+            continue  # 该版本安装包还没传上去，退回上一个可用版本
+        return {
+            "tag": tag,
+            "version": ver,
+            "notes": notes,
+            "htmlUrl": f"https://github.com/{GH_REPO}/releases/tag/{tag}",
+            "assets": [],
+            "apk": {"name": apk_name, "url": f"{base}/{apk_name}", "size": 0},
+        }
+    raise RuntimeError(f"v{last_version} 的安装包还没上传完成")
 
 
 def fetch_release_info(max_age: int = 600) -> dict:
@@ -214,17 +241,22 @@ def fetch_release_info(max_age: int = 600) -> dict:
         with urllib.request.urlopen(
                 _gh_request(f"https://api.github.com/repos/{GH_REPO}/releases/latest")) as r:
             data = json.loads(r.read().decode("utf-8"))
+        names = [str(a.get("name", "")) for a in data.get("assets", [])]
         apk = None
         for a in data.get("assets", []):
             if str(a.get("name", "")).endswith(".apk"):
                 apk = {"name": str(a["name"]), "url": str(a["browser_download_url"]),
                        "size": int(a.get("size", 0))}
                 break
+        if not apk:
+            # 没有安装包说明资产还没传完（或上传失败），不能拿它去提示用户更新
+            raise RuntimeError("最新版本尚无安装包资产")
         info = {
             "tag": str(data.get("tag_name", "")),
             "version": str(data.get("tag_name", "")).lstrip("v"),
             "notes": _md_to_plain(str(data.get("body") or "")) or "暂无更新说明。",
             "htmlUrl": str(data.get("html_url", "")),
+            "assets": names,
             "apk": apk,
         }
     except Exception:  # noqa: BLE001 — API 限流/断网时退回 atom feed
