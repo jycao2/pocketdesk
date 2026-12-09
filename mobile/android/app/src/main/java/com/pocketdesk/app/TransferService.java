@@ -62,6 +62,39 @@ public class TransferService extends Service {
     static final String PREFS = "pocketdesk_transfer";
     static final String KEY_HISTORY = "history";
 
+    /**
+     * 接收进度回调：同一进程里由接收弹窗注册，用来画头像外圈的环形进度条。
+     * 所有回调都在 HTTP 线程上，实现方自己 post 到主线程。
+     */
+    interface TransferProgress {
+        void onProgress(String token, long done, long total);
+
+        void onFinish(String token, boolean ok, String savedPath);
+    }
+
+    private static volatile TransferProgress progressSink;
+
+    /** 传 null 取消监听（弹窗关闭时务必调用，避免持有已销毁的界面）。 */
+    static void setProgressSink(TransferProgress sink) {
+        progressSink = sink;
+    }
+
+    private static void reportProgress(String token, long done, long total) {
+        TransferProgress s = progressSink;
+        if (s == null || token == null) return;
+        try {
+            s.onProgress(token, done, total);
+        } catch (Throwable ignore) { }
+    }
+
+    private static void reportFinish(String token, boolean ok, String savedPath) {
+        TransferProgress s = progressSink;
+        if (s == null || token == null) return;
+        try {
+            s.onFinish(token, ok, savedPath);
+        } catch (Throwable ignore) { }
+    }
+
     /** 接收方点击「接收 / 拒绝」后调用，供 HTTP 轮询线程读取结果。 */
     static void respond(String token, boolean accept) {
         if (token != null) {
@@ -704,13 +737,15 @@ public class TransferService extends Service {
                 ok = text != null;
             } else {
                 String fn = meta != null ? meta[1] : param(query, "fn", "file");
-                String saved = saveFile(in, fn, contentLength);
+                reportProgress(token, 0, contentLength);
+                String saved = saveFile(in, fn, contentLength, token);
                 ok = saved != null;
                 if (ok) {
                     addHistory("file", safeName(fn), humanSize(contentLength),
                             guessMime(safeName(fn)), saved, "", from);
                 }
                 notifyDone(fn, ok, ok ? "" : "写入下载目录失败");
+                reportFinish(token, ok, saved);
             }
             if (ok) {
                 Logs.i("Transfer", "接收完成 kind=" + kind + " size=" + contentLength + " token=" + token);
@@ -755,7 +790,7 @@ public class TransferService extends Service {
         return n;
     }
 
-    private String saveFile(InputStream in, String rawName, int length) {
+    private String saveFile(InputStream in, String rawName, int length, String token) {
         String name = safeName(rawName);
         String mime = guessMime(name);
         // 先把收到的字节完整读进内存，再分别写入不同目标，避免 InputStream 只能读一次。
@@ -764,12 +799,21 @@ public class TransferService extends Service {
             java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
             byte[] buf = new byte[16384];
             int remain = length > 0 ? length : Integer.MAX_VALUE;
+            int lastPct = -1;
             while (remain > 0) {
                 int want = Math.min(buf.length, remain);
                 int n = in.read(buf, 0, want);
                 if (n < 0) break;
                 bos.write(buf, 0, n);
                 remain -= n;
+                // 每跨 1% 报一次进度：既够顺滑，也不会把回调刷爆
+                if (length > 0) {
+                    int pct = (int) (bos.size() * 100L / length);
+                    if (pct != lastPct) {
+                        lastPct = pct;
+                        reportProgress(token, bos.size(), length);
+                    }
+                }
             }
             data = bos.toByteArray();
         } catch (Throwable t) {

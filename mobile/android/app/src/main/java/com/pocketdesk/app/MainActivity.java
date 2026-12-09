@@ -150,6 +150,35 @@ public class MainActivity extends Activity {
     private boolean transferReceiverRegistered = false;
     /** 当前展示中的「是否接收」弹窗：离开应用时统一回绝。 */
     private AlertDialog receiveDialog;
+    /** 正在显示环形进度的互传卡片（接收方）。 */
+    private TransferCard progressCard;
+    private String progressToken;
+    /** 接收进度出口：TransferService 在 HTTP 线程回调，这里 post 回主线程画环。 */
+    private final TransferService.TransferProgress progressSink = new TransferService.TransferProgress() {
+        @Override
+        public void onProgress(String token, final long done, final long total) {
+            if (progressCard == null || !token.equals(progressToken)) return;
+            main.post(() -> {
+                if (progressCard != null && token.equals(progressToken)) progressCard.progress(done, total);
+            });
+        }
+
+        @Override
+        public void onFinish(String token, final boolean ok, final String path) {
+            if (progressCard == null || !token.equals(progressToken)) return;
+            main.post(() -> {
+                if (progressCard == null || !token.equals(progressToken)) return;
+                if (ok) {
+                    // saveFile 返回的是 content:// 或绝对路径，直接摆给用户很难看，统一说人话
+                    progressCard.finishOk("已保存到「下载 / PocketDesk」");
+                    toast("文件已接收");
+                } else {
+                    progressCard.finishFail("文件没有完整收到，请让对方重新发送");
+                }
+            });
+            TransferService.setProgressSink(null);
+        }
+    };
     private final BroadcastReceiver transferOfferReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
@@ -157,7 +186,9 @@ public class MainActivity extends Activity {
                 showReceiveDialog(intent.getStringExtra("token"),
                         intent.getStringExtra("name"), intent.getStringExtra("size"),
                         intent.getStringExtra("from"), intent.getStringExtra("kind"));
-            } catch (Throwable ignore) { }
+            } catch (Throwable t) {
+                Logs.e("Transfer", "处理接收请求失败", t);
+            }
         }
     };
     private final BroadcastReceiver transferTextReceiver = new BroadcastReceiver() {
@@ -2087,12 +2118,18 @@ public class MainActivity extends Activity {
         }
         int sep = selectedTransferDevice.lastIndexOf('|');
         String host = selectedTransferDevice.substring(sep + 1);
+        final String peer = selectedTransferDevice.substring(0, sep);
         final String base = "http://" + host;
         final Uri uri = pendingTransferUri;
         final String name = pendingTransferName == null ? "file" : pendingTransferName;
         final long size = pendingTransferSize;
         final String from = deviceLabel();
-        toast("正在请求 " + name + " 的接收确认…");
+
+        // 发送方也用同一张卡片：等对方确认时转圈，确认后按已发字节涨环
+        final TransferCard card = new TransferCard(this, peer, peer, "正在请求对方接收…", false);
+        card.setBody(name + "\n" + humanSize(size));
+        card.show();
+
         new Thread(() -> {
             String token = null;
             String msg = null;
@@ -2119,11 +2156,16 @@ public class MainActivity extends Activity {
                 } else if (state == 1) {
                     InputStream stream = getContentResolver().openInputStream(uri);
                     if (stream == null) throw new Exception("无法读取所选文件");
+                    main.post(() -> {
+                        card.setHint("对方已接收，正在发送…");
+                        card.beginTransfer(size);
+                    });
                     String resp = http(base + "/upload?token=" + enc(token) + "&fn=" + enc(name),
-                            stream, size, 180000);
+                            stream, size, 180000,
+                            (done, total) -> main.post(() -> card.progress(done, total)));
                     org.json.JSONObject ur = new org.json.JSONObject(resp);
                     ok = ur.optBoolean("ok", false);
-                    msg = ok ? "发送完成：" + name : "发送失败：" + ur.optString("msg", "未知错误");
+                    msg = ok ? "已发送到 " + peer : "发送失败：" + ur.optString("msg", "未知错误");
                 }
             } catch (Throwable t) {
                 msg = "发送失败：" + (t.getMessage() == null ? t.toString() : t.getMessage());
@@ -2131,7 +2173,8 @@ public class MainActivity extends Activity {
             final boolean fOk = ok;
             final String fMsg = msg;
             main.post(() -> {
-                toast(fMsg == null ? "传输结束" : fMsg);
+                if (fOk) card.finishOk(fMsg == null ? "已发送完成" : fMsg);
+                else card.finishFail(fMsg == null ? "传输失败" : fMsg);
                 if (fOk) {
                     selectedTransferDevice = null;
                     renderTransferDevices();
@@ -2231,8 +2274,19 @@ public class MainActivity extends Activity {
         return String.format(Locale.CHINA, "%.1f MB", bytes / (1024.0 * 1024.0));
     }
 
+    /** 上传进度回调，在发送线程上触发；界面更新自己 post 到主线程。 */
+    private interface ByteProgress {
+        void onBytes(long done, long total);
+    }
+
     /** 发送 HTTP 请求：body 为 null 时 GET，否则 POST 流式上传。 */
     private String http(String url, InputStream body, long length, int timeout) throws Exception {
+        return http(url, body, length, timeout, null);
+    }
+
+    /** 发送 HTTP 请求：body 为 null 时 GET，否则 POST 流式上传。 */
+    private String http(String url, InputStream body, long length, int timeout,
+                        ByteProgress cb) throws Exception {
         java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
         c.setConnectTimeout(timeout);
         c.setReadTimeout(timeout);
@@ -2245,7 +2299,20 @@ public class MainActivity extends Activity {
             try (OutputStream os = c.getOutputStream()) {
                 byte[] buf = new byte[16384];
                 int n;
-                while ((n = body.read(buf)) > 0) os.write(buf, 0, n);
+                long sent = 0;
+                int lastPct = -1;
+                while ((n = body.read(buf)) > 0) {
+                    os.write(buf, 0, n);
+                    sent += n;
+                    // 每 1% 回调一次，环形进度够顺滑又不至于把主线程刷爆
+                    if (cb != null && length > 0) {
+                        int pct = (int) (sent * 100L / length);
+                        if (pct != lastPct) {
+                            lastPct = pct;
+                            cb.onBytes(sent, length);
+                        }
+                    }
+                }
             } finally {
                 try { body.close(); } catch (Exception ignore) { }
             }
@@ -2271,6 +2338,11 @@ public class MainActivity extends Activity {
         if (token == null) return;
         boolean isText = "text".equals(kind);
         final String fFrom = from == null || from.isEmpty() ? "未知设备" : from;
+        // 文件走「头像 + 环形进度」卡片，接收后原地转进度；文本仍然只是看一眼，不需要进度
+        if (!isText) {
+            showReceiveFileCard(token, name, size, fFrom);
+            return;
+        }
 
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -2364,6 +2436,56 @@ public class MainActivity extends Activity {
         }
         receiveDialog = dlg;
         try { dlg.show(); } catch (Throwable ignore) { }
+    }
+
+    /**
+     * 文件接收卡片：圆形头像 + 外圈环形进度。
+     * 点「接收」不关窗，原地把环转起来按字节涨，结束后变成 ✓ / ✕ 与「完成」按钮。
+     */
+    private void showReceiveFileCard(final String token, String name, String size, final String fFrom) {
+        Logs.i("Transfer", "弹接收卡片 token=" + token + " name=" + name + " size=" + size);
+        final TransferCard card = new TransferCard(this, fFrom, fFrom, "想发送一个文件给你", true);
+        card.setBody((name == null || name.isEmpty() ? "文件" : name)
+                + "\n" + (size == null ? "" : size));
+        card.setListener(new TransferCard.Listener() {
+            @Override
+            public void onAccept() {
+                progressCard = card;
+                progressToken = token;
+                TransferService.setProgressSink(progressSink);
+                card.setHint("正在接收…");
+                card.beginTransfer(0);   // 真实长度要等 /upload 的 Content-Length，先转圈
+                TransferService.respond(token, true);
+                toast("已确认接收");
+            }
+
+            @Override
+            public void onReject() {
+                TransferService.respond(token, false);
+                toast("已拒绝接收");
+            }
+        });
+        // 关窗（返回键 / 点外面）且还没点接收，等同于拒绝，别让对方干等 3 分钟
+        card.setCancelAction(() -> TransferService.respond(token, false));
+        card.setDismissAction(() -> {
+            if (progressCard == card) {
+                progressCard = null;
+                progressToken = null;
+                TransferService.setProgressSink(null);
+            }
+        });
+
+        // 上一个请求还挂着就作废它，避免弹窗排队叠着弹
+        if (receiveDialog != null && receiveDialog.isShowing()) receiveDialog.cancel();
+        if (progressCard != null && progressCard != card) {
+            progressCard.dismiss();
+            progressCard = null;
+            TransferService.setProgressSink(null);
+        }
+        progressCard = card;
+        progressToken = token;
+        receiveDialog = card.dialog();
+        card.show();
     }
 
     /** 收到文本后的查看框：textarea 展示 + 复制到剪贴板。 */
@@ -2787,7 +2909,7 @@ public class MainActivity extends Activity {
      * 所有自定义弹窗共用的窗口样式：透明背景、限制最大宽度（340dp，屏幕两侧留边）、
      * 高度自适应、屏幕居中。杜绝弹窗撑满全屏。
      */
-    private void styleDialogWindow(final AlertDialog dlg) {
+    void styleDialogWindow(final AlertDialog dlg) {
         final android.view.Window w = dlg.getWindow();
         if (w == null) return;
         w.setBackgroundDrawableResource(android.R.color.transparent);
