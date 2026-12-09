@@ -171,7 +171,7 @@ class Api:
 
     @classmethod
     def port_owner(cls, port: int) -> str:
-        """谁占着端口：'self' = 已有 PocketDesk 在跑，'other' = 其它程序，'' = 空闲。
+        """谁占着端口：'self' 自己、'other' 其它程序、'unknown' 连上但没回包、'' 空闲。
 
         发一个最简 GET 看首页标题即可判断，老版本实例也能认出来，不依赖新增接口。
         """
@@ -187,11 +187,16 @@ class Api:
                     if not chunk:
                         break
                     data += chunk
-            # 只认首页标题这个稳定特征；用裸 "PocketDesk" 会被目录列表里的
-            # PocketDesk-*.apk 文件名误伤，把「其它程序」误判成自己
-            return "self" if b"<title>PocketDesk" in data else "other"
+        except (ConnectionResetError, ConnectionAbortedError, TimeoutError, socket.timeout):
+            # 端口还在 listen 但已经没人应答：典型是上个版本正在退出、socket 还没来得及关
+            return "unknown"
         except OSError:
             return "other"
+        if not data:
+            return "unknown"
+        # 只认首页标题这个稳定特征；用裸 "PocketDesk" 会被目录列表里的
+        # PocketDesk-*.apk 文件名误伤，把「其它程序」误判成自己
+        return "self" if b"<title>PocketDesk" in data else "other"
 
     @classmethod
     def free_port(cls, start: int = 8788, tries: int = 40) -> int:
@@ -229,13 +234,20 @@ class Api:
         tail = "，重启服务后生效" if self.server else ""
         return {"ok": True, "message": f"已保存，端口 {port} 可用{tail}"}
 
-    def start(self, port: int = 8788) -> dict:
+    def start(self, port: int = 8788, wait: float = 1.6) -> dict:
         if self.server:
             return {"ok": True}
         try:
             port = int(port)
         except (TypeError, ValueError):
             return {"ok": False, "message": "端口必须是数字"}
+        if self.port_busy(port):
+            # 自动升级/旧版退出时，监听口从「还在 listen」到真正释放有几十~几百毫秒的
+            # 延迟；一探测到占用就报错，升级后的第一次启动会莫名弹「端口被占用」。
+            # 这里给一小段窗口（调用方可传更长），期间保持安静，只等真正的占用者。
+            deadline = time.time() + max(0.0, float(wait))
+            while self.port_busy(port) and time.time() < deadline:
+                time.sleep(0.2)
         if self.port_busy(port):
             alt = self.free_port(port + 1)
             return {"ok": False, "port": port, "alt": alt, "message": (
@@ -2720,6 +2732,14 @@ class MainWindow(QMainWindow):
                 "直接切到那个窗口（或任务栏图标）继续用即可，不用重复启动。\n"
                 f"如果那是旧窗口、你想用当前这个，点「改用 {alt} 端口启动」即可，"
                 "手机端重新自动发现或扫码就能连上。")
+        elif owner == "unknown":
+            # 升级重启时最常见：旧进程的监听口还在，但已经开始退出、不再应答
+            self.port_err_title.setText(f"端口 {port} 刚被占用，暂时还没释放")
+            self.port_err_desc.setText(
+                "多半是上一个版本刚退出、端口还在回收（也可能有另一个 PocketDesk 正在关闭）。"
+                "等两三秒点上面的「启动服务」再试一次通常就好了。\n"
+                f"如果一直不行，点「改用 {alt} 端口启动」换个口即可，"
+                "手机端重新「自动发现电脑」或重新扫码就能连上。")
         else:
             self.port_err_title.setText(f"端口 {port} 已被其它程序占用")
             self.port_err_desc.setText(
@@ -3544,18 +3564,8 @@ def main() -> None:
     win = MainWindow(api)
     win.show()
     if "--autostart" in sys.argv or api.config["autostart"]:
-        result = api.start(int(api.config["port"]))
-        if not result.get("ok") and after_update and result.get("alt"):
-            # 刚替换完文件重启：旧进程可能还在关闭 socket 的几毫秒里，
-            # 这时探测会误报「端口被占用」。给端口一点释放时间，别让升级后的
-            # 第一次启动就弹一个吓人的占用提示。
-            deadline = time.time() + 6
-            while not result.get("ok") and time.time() < deadline:
-                time.sleep(0.4)
-                result = api.start(int(api.config["port"]))
-                if result.get("ok"):
-                    _ulog("端口在等待后释放，服务已正常启动")
-                    break
+        # 升级重启时旧进程刚交还端口，等得久一点（8 秒）再判定「被占用」
+        result = api.start(int(api.config["port"]), wait=8.0 if after_update else 1.6)
         if not result.get("ok"):
             srv.log("自动启动失败: " + str(result.get("message")))
             # 自动启动也会失败（典型是上次没退干净、端口被占），同样给出一键引导
