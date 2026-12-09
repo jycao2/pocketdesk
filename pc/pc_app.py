@@ -937,11 +937,51 @@ class UpdateCheckWorker(QThread):
             self.result.emit(None)
 
 
+_NET_HINTS = (
+    ("unexpected_eof", "与 GitHub 的连接被中途断开（TLS 提前结束）"),
+    ("eof occurred", "与 GitHub 的连接被中途断开（TLS 提前结束）"),
+    ("timed out", "下载超时（连接长时间没有数据）"),
+    ("timeout", "下载超时（连接长时间没有数据）"),
+    ("connection reset", "连接被对方重置（网络中断）"),
+    ("connection aborted", "连接被中断"),
+    ("remote end closed", "服务器提前关闭了连接"),
+    ("getaddrinfo", "解析不了 GitHub 域名，请检查网络或 DNS"),
+    ("name or service not known", "解析不了 GitHub 域名，请检查网络或 DNS"),
+    ("refused", "连不上下载服务器（连接被拒绝），稍后再试或改用浏览器下载"),
+    ("10061", "连不上下载服务器（连接被拒绝），稍后再试或改用浏览器下载"),
+    ("10054", "连接被对方重置（网络中断）"),
+    ("10060", "连接超时（网络太慢或被拦截）"),
+    ("11001", "解析不了 GitHub 域名，请检查网络或 DNS"),
+    ("certificate verify failed", "证书校验失败（可能有代理/中间设备拦截）"),
+    ("sslv3", "TLS 握手失败（可能被网络中间设备拦截）"),
+    ("handshake", "TLS 握手失败（可能被网络中间设备拦截）"),
+)
+
+
+def _human_download_error(exc: BaseException) -> str:
+    """把 ssl/urllib 的英文堆栈翻译成一句人话，原始文本只作兜底。"""
+    txt = str(exc) or exc.__class__.__name__
+    low = txt.lower()
+    for key, hint in _NET_HINTS:
+        if key in low:
+            return hint
+    return txt[:110]
+
+
 class UpdateDownloadWorker(QThread):
-    """后台下载更新包，按进度上报。"""
+    """后台下载更新包，按进度上报。
+
+    GitHub 的资产下载在国内经常中途被掐断（典型是
+    `[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol`），
+    一次失败就报错让用户重来体验很差。这里改成：断点续传 + 自动重试，
+    每次从已下到的字节继续，最多 4 次；全失败才把原因翻译成人话抛给界面。
+    """
 
     progress = Signal(int, int)   # 已下载字节 / 总字节（总未知为 -1）
     done = Signal(bool, str)      # 成功 / 错误信息
+
+    MAX_ATTEMPTS = 4
+    RETRYABLE_HTTP = (403, 408, 429, 500, 502, 503, 504)
 
     def __init__(self, url: str, dest: Path) -> None:
         super().__init__()
@@ -949,11 +989,82 @@ class UpdateDownloadWorker(QThread):
         self._dest = dest
 
     def run(self) -> None:
+        have = self._size()
+        last: BaseException | None = None
+        for attempt in range(1, self.MAX_ATTEMPTS + 1):
+            try:
+                self._fetch(have)
+                total = self._size()
+                if total <= 0:
+                    raise IOError("下载到的文件是空的")
+                self.done.emit(True, str(self._dest))
+                return
+            except urllib.error.HTTPError as exc:
+                if exc.code == 404:
+                    self.done.emit(False, "新版本的安装包还没上传完成（404），稍后点「检查更新」重试")
+                    return
+                if exc.code == 416:
+                    # Range 越界：本地残留文件大小对不上，丢掉从头再来
+                    self._reset()
+                    have = 0
+                    last = exc
+                    continue
+                if exc.code not in self.RETRYABLE_HTTP:
+                    self.done.emit(False, f"下载失败：服务器返回 HTTP {exc.code}")
+                    return
+                last = exc
+            except Exception as exc:  # noqa: BLE001 — 网络类异常统一续传重试
+                last = exc
+            have = self._size()
+            if attempt < self.MAX_ATTEMPTS:
+                time.sleep(1.2 * attempt)   # 1.2 / 2.4 / 3.6 秒，给链路一点恢复时间
+        got_mb = have / 1048576 if have > 0 else 0
+        msg = _human_download_error(last) if last is not None else "未知原因"
+        tail = f"，已试 {self.MAX_ATTEMPTS} 次"
+        if got_mb > 0:
+            tail += f"（已下 {got_mb:.1f} MB，重试会接着下）"
+        self.done.emit(False, msg + tail)
+
+    # ---------------- 内部 ----------------
+
+    def _size(self) -> int:
         try:
-            req = urllib.request.Request(self._url, headers={"User-Agent": "PocketDesk-Updater"})
-            with urllib.request.urlopen(req, timeout=30) as r, open(self._dest, "wb") as f:
+            return self._dest.stat().st_size if self._dest.exists() else 0
+        except OSError:
+            return 0
+
+    def _reset(self) -> None:
+        try:
+            self._dest.unlink()
+        except OSError:
+            pass
+
+    @staticmethod
+    def _total_from_range(value: str | None, have: int) -> int:
+        """从 `Content-Range: bytes 100-999/1000` 里取总长度，取不到返回 -1。"""
+        try:
+            return int((value or "").rsplit("/", 1)[1])
+        except (IndexError, ValueError):
+            return -1
+
+    def _fetch(self, have: int) -> None:
+        headers = {"User-Agent": "PocketDesk-Updater"}
+        if have > 0:
+            headers["Range"] = f"bytes={have}-"
+        req = urllib.request.Request(self._url, headers=headers)
+        with urllib.request.urlopen(req, timeout=30) as r:
+            status = getattr(r, "status", 200) or 200
+            ctype = (r.headers.get("Content-Type") or "").lower()
+            if have > 0 and status == 206:
+                total = self._total_from_range(r.headers.get("Content-Range"), have)
+                mode, got = "ab", have
+            else:
+                # 服务器不认 Range（返回 200 整包）或首次下载：从头写
+                if "text/html" in ctype:
+                    raise IOError("下载到的是网页而不是安装包，可能被网络拦截")
                 total = int(r.headers.get("Content-Length") or -1)
-                got = 0
+                mode, got = "wb", 0
+            with open(self._dest, mode) as f:
                 while True:
                     chunk = r.read(256 * 1024)
                     if not chunk:
@@ -961,17 +1072,9 @@ class UpdateDownloadWorker(QThread):
                     f.write(chunk)
                     got += len(chunk)
                     self.progress.emit(got, total)
-            if total > 0 and got != total:
-                self.done.emit(False, f"下载不完整（{got}/{total} 字节），请重试")
-                return
-            self.done.emit(True, str(self._dest))
-        except urllib.error.HTTPError as exc:  # noqa: PERF203 — 404 单独给人话
-            if exc.code == 404:
-                self.done.emit(False, "新版本的安装包还没上传完成（404），稍后点「检查更新」重试")
-            else:
-                self.done.emit(False, f"下载失败：HTTP {exc.code}")
-        except Exception as exc:  # noqa: BLE001
-            self.done.emit(False, str(exc))
+            if total > 0 and got < total:
+                # 连接被提前掐断：保留已写字节，靠下一轮的 Range 续传
+                raise ConnectionAbortedError(f"连接提前结束（{got}/{total} 字节）")
 
 
 _UPDATE_DIR: "Path | None" = None
@@ -1136,6 +1239,7 @@ class UpdateDialog(RoundDialog):
         self._worker: UpdateDownloadWorker | None = None
         self._tmp_file: Path | None = None
         self._failed = False
+        self._retryable = False
 
         v = QVBoxLayout(self)
         v.setContentsMargins(26, 22, 26, 20)
@@ -1167,6 +1271,8 @@ class UpdateDialog(RoundDialog):
             "免安装版不做自动替换，请点「去下载」到发布页手动下载新版 exe 覆盖"
             if portable else "", "#8b9ab8")
         self.status.setWordWrap(True)
+        self.status.setTextFormat(Qt.RichText)       # 失败时给「改用浏览器下载」链接
+        self.status.setOpenExternalLinks(True)
         v.addWidget(self.status)
 
         btns = QHBoxLayout()
@@ -1198,7 +1304,12 @@ class UpdateDialog(RoundDialog):
         return lab
 
     def _primary_action(self) -> None:
-        """免安装版/升级失败：打开浏览器到发布页手动下载；安装版：进入下载替换流程。"""
+        """下载失败可重试；免安装版/不可重试的失败：打浏览器到发布页手动下载。"""
+        if self._retryable and not self.portable:
+            self._retryable = False
+            self._failed = False
+            self._start_download()
+            return
         if self.portable or self._failed:
             webbrowser.open(self.rel["html_url"])
             self.reject()
@@ -1213,10 +1324,13 @@ class UpdateDialog(RoundDialog):
             self.reject()
             return
         self._tmp_file = _update_dir() / str(asset["name"])
+        self.progress.setRange(0, 100)
+        self.progress.setValue(0)
         self.progress.setVisible(True)
+        self.status.setStyleSheet("color:#8b9ab8;font-size:12px;")
+        self.status.setText("正在下载更新包…")
         self.install_btn.setEnabled(False)
         self.install_btn.setText("下载中…")
-        self.status.setText("正在下载更新包…")
         self._worker = UpdateDownloadWorker(str(asset["browser_download_url"]), self._tmp_file)
         self._worker.progress.connect(self._on_progress)
         self._worker.done.connect(self._on_done)
@@ -1232,7 +1346,10 @@ class UpdateDialog(RoundDialog):
 
     def _on_done(self, ok: bool, info: str) -> None:
         if not ok:
-            self._fail("下载失败：" + str(info)[:80])
+            # 网络类失败（已自动续传重试过）：按钮变「重试下载」，再失败就拿浏览器兜底
+            retryable = bool(self.rel.get("pc_asset")) and not self.portable
+            self._fail(info if info.startswith("新版本") else "下载失败：" + str(info),
+                       retryable=retryable)
             return
         # 之前的版本在这里生成 %TEMP%\*.bat 交给 cmd 执行，脚本一旦没落地就永远停在
         # 「正在重启升级…」。改成进程内替换：有日志、失败必回滚、失败必给出原因和出口。
@@ -1248,14 +1365,21 @@ class UpdateDialog(RoundDialog):
         _ulog("app exiting to let new build take over")
         os._exit(0)
 
-    def _fail(self, msg: str) -> None:
-        """失败绝不留在假进度上：把原因摆到界面，并给手动下载的出口。"""
+    def _fail(self, msg: str, retryable: bool = False) -> None:
+        """失败绝不留在假进度上：把原因摆到界面，并给重试 / 手动下载的出口。"""
         self._failed = True
+        self._retryable = retryable
+        html_url = html.escape(str(self.rel.get("html_url") or ""), quote=True)
+        tip = (f'<br><a href="{html_url}" style="color:#4ade80;">改用浏览器手动下载</a>'
+               '<span style="color:#8b9ab8;">（可断点续传，网络差时更稳）</span>')
         self.status.setStyleSheet("color:#f87171;font-size:12px;")
-        self.status.setText(msg)
+        self.status.setText(msg + tip)
         self.progress.setVisible(False)
         self.install_btn.setEnabled(True)
-        self.install_btn.setText("手动下载新版")
+        if self.portable:
+            self.install_btn.setText("去下载")
+        else:
+            self.install_btn.setText("重试下载" if retryable else "手动下载新版")
 
 
 def _app_name_ok(name: str) -> bool:
