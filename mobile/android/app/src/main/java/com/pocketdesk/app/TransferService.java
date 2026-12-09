@@ -123,8 +123,17 @@ public class TransferService extends Service {
     private DatagramSocket udpSocket;
     private ServerSocket httpServer;
     private ExecutorService pool;
-    /** UDP 绑定失败时每秒重试，日志限流：最多每分钟记一条，避免刷爆日志。 */
+    /** UDP / HTTP 重建日志限流：各每分钟最多一条，避免刷爆日志。 */
     private long lastUdpErrLog = 0;
+    private long lastHttpErrLog = 0;
+    private long lastRebuildLog = 0;
+    /** 本机应答最近一次自检通过的时刻；界面据此判断「本机是否可被搜到」。 */
+    private static volatile long lastHealthyAt = 0;
+    /** 供 Activity 直接调用：服务实例还在时能就地拉起线程、触发重建。 */
+    private static volatile TransferService INSTANCE;
+    private Thread udpThread, httpThread, watchThread;
+    private android.net.wifi.WifiManager.MulticastLock multicastLock;
+    private android.net.ConnectivityManager.NetworkCallback netCallback;
 
     @Override
     public void onCreate() {
@@ -132,10 +141,11 @@ public class TransferService extends Service {
         Logs.init(this);
         Logs.i("Service", "互传服务启动（UDP " + DISCOVERY_PORT + " / HTTP " + HTTP_PORT + "）");
         startAsForeground();
-        running = true;
+        INSTANCE = this;
         pool = Executors.newCachedThreadPool();
-        new Thread(this::udpLoop, "pd-transfer-udp").start();
-        new Thread(this::httpLoop, "pd-transfer-http").start();
+        startLoops();
+        acquireMulticastLock();
+        watchNetwork();
     }
 
     @Override
@@ -143,13 +153,120 @@ public class TransferService extends Service {
         return START_STICKY;
     }
 
+    /**
+     * 拉起（或拉回）三根线程：接收、HTTP、看门狗。
+     * 线程死掉、socket 还在的「假活」状态是单向不可见的根源，所以任何时刻都能重来。
+     */
+    private synchronized void startLoops() {
+        if (pool == null || pool.isShutdown()) pool = Executors.newCachedThreadPool();
+        running = true;
+        if (udpThread == null || !udpThread.isAlive()) {
+            udpThread = new Thread(this::udpLoop, "pd-transfer-udp");
+            udpThread.start();
+        }
+        if (httpThread == null || !httpThread.isAlive()) {
+            httpThread = new Thread(this::httpLoop, "pd-transfer-http");
+            httpThread.start();
+        }
+        if (watchThread == null || !watchThread.isAlive()) {
+            watchThread = new Thread(this::watchdogLoop, "pd-transfer-watch");
+            watchThread.start();
+        }
+    }
+
+    /** 界面进入互传页 / 回到前台时调用：服务假死也能被拉起来。 */
+    static void ensureAlive(Context ctx) {
+        TransferService s = INSTANCE;
+        if (s != null) {
+            s.startLoops();
+            if (!responderHealthy()) s.rebuild("进入互传页自检未通过");
+            return;
+        }
+        try {
+            Intent it = new Intent(ctx, TransferService.class);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ctx.startForegroundService(it);
+            else ctx.startService(it);
+        } catch (Throwable ignore) { }
+    }
+
+    /** 本机应答是否正常（看门狗每 8 秒自检一次）。 */
+    static boolean responderHealthy() {
+        return System.currentTimeMillis() - lastHealthyAt < 20000;
+    }
+
+    /**
+     * 关掉现有 socket，让接收/HTTP 线程下一轮重建。
+     * 网络切换、Wi-Fi 重连后旧 socket 可能「还在但不收包」，这种状态不会抛异常，只能靠主动重建。
+     */
+    private void rebuild(String why) {
+        long now = System.currentTimeMillis();
+        if (now - lastRebuildLog > 30000) {
+            lastRebuildLog = now;
+            Logs.i("Service", "重建互传监听（" + why + "）");
+        }
+        lastHealthyAt = 0;
+        try { DatagramSocket u = udpSocket; if (u != null) u.close(); } catch (Throwable ignore) { }
+        try { ServerSocket h = httpServer; if (h != null) h.close(); } catch (Throwable ignore) { }
+    }
+
+    /** 部分 ROM（含 MIUI）省电时会过滤广播/组播帧，不持锁收不到扫描请求。 */
+    private void acquireMulticastLock() {
+        try {
+            android.net.wifi.WifiManager wm = (android.net.wifi.WifiManager)
+                    getApplicationContext().getSystemService(WIFI_SERVICE);
+            if (wm == null) return;
+            multicastLock = wm.createMulticastLock("pocketdesk-discovery");
+            multicastLock.setReferenceCounted(false);
+            multicastLock.acquire();
+        } catch (Throwable t) {
+            Logs.e("Service", "MulticastLock 获取失败（不影响单播，广播可能收不到）", t);
+        }
+    }
+
+    /** Wi-Fi 地址/状态一变就重建：换 IP、掉线重连是最常见的「突然搜不到本机」诱因。 */
+    private void watchNetwork() {
+        try {
+            android.net.ConnectivityManager cm =
+                    (android.net.ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+            if (cm == null) return;
+            android.net.NetworkRequest req = new android.net.NetworkRequest.Builder()
+                    .addTransportType(android.net.NetworkCapabilities.TRANSPORT_WIFI)
+                    .build();
+            netCallback = new android.net.ConnectivityManager.NetworkCallback() {
+                @Override public void onAvailable(android.net.Network n) { rebuild("Wi-Fi 可用"); }
+                @Override public void onLost(android.net.Network n) { rebuild("Wi-Fi 断开"); }
+                @Override public void onLinkPropertiesChanged(android.net.Network n,
+                                                              android.net.LinkProperties lp) {
+                    rebuild("Wi-Fi 地址变化");
+                }
+            };
+            cm.registerNetworkCallback(req, netCallback);
+        } catch (Throwable t) {
+            Logs.e("Service", "注册网络变化监听失败", t);
+        }
+    }
+
     @Override
     public void onDestroy() {
         Logs.i("Service", "互传服务停止");
         running = false;
+        INSTANCE = null;
+        lastHealthyAt = 0;
         if (udpSocket != null) udpSocket.close();
         if (httpServer != null) {
             try { httpServer.close(); } catch (IOException ignored) { }
+        }
+        if (netCallback != null) {
+            try {
+                android.net.ConnectivityManager cm =
+                        (android.net.ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+                if (cm != null) cm.unregisterNetworkCallback(netCallback);
+            } catch (Throwable ignore) { }
+            netCallback = null;
+        }
+        if (multicastLock != null) {
+            try { if (multicastLock.isHeld()) multicastLock.release(); } catch (Throwable ignore) { }
+            multicastLock = null;
         }
         if (pool != null) pool.shutdownNow();
         super.onDestroy();
@@ -334,10 +451,24 @@ public class TransferService extends Service {
     // ---------------- UDP 发现应答 ----------------
 
     private String deviceName() {
-        String n = android.provider.Settings.Secure.getString(
-                getContentResolver(), "bluetooth_name");
-        if (n == null || n.trim().isEmpty()) n = Build.MODEL;
-        if (n == null || n.trim().isEmpty()) n = "PocketDesk 手机";
+        // targetSdk 34 下 Settings.Secure 的 bluetooth_name 只对 targetSdk<=31 开放，
+        // 直接读会抛 SecurityException 把服务打挂（Android 14 实测）；逐个 try，读不到就用型号。
+        try {
+            String n = android.provider.Settings.Global.getString(
+                    getContentResolver(), android.provider.Settings.Global.DEVICE_NAME);
+            if (n != null && !n.trim().isEmpty()) return sanitizeName(n);
+        } catch (Throwable ignore) { }
+        try {
+            String n = android.provider.Settings.Secure.getString(
+                    getContentResolver(), "bluetooth_name");
+            if (n != null && !n.trim().isEmpty()) return sanitizeName(n);
+        } catch (Throwable ignore) { }
+        String model = Build.MODEL;
+        if (model == null || model.trim().isEmpty()) model = "PocketDesk 手机";
+        return sanitizeName(model);
+    }
+
+    private static String sanitizeName(String n) {
         return n.replace("\\", "").replace("\"", "").replace("\n", " ").trim();
     }
 
@@ -352,23 +483,36 @@ public class TransferService extends Service {
                 sock.setReuseAddress(true);
                 sock.bind(new InetSocketAddress(DISCOVERY_PORT));
                 sock.setBroadcast(true);
+                // 读超时有两个用处：定期醒来看一眼 running；rebuild() 关掉 socket 后
+                // 阻塞中的 receive 不一定被唤醒，靠超时也能退出重来。
+                sock.setSoTimeout(4000);
                 udpSocket = sock;
+                lastHealthyAt = System.currentTimeMillis();
                 while (running) {
                     DatagramPacket req = new DatagramPacket(buf, buf.length);
-                    sock.receive(req);
+                    try {
+                        sock.receive(req);
+                    } catch (SocketTimeoutException ste) {
+                        continue;
+                    }
                     String msg = new String(req.getData(), 0, req.getLength(),
                             StandardCharsets.UTF_8).trim();
                     if (!DISCOVER_MAGIC.equals(msg)) continue;
                     String json = "{\"n\":\"" + deviceName() + "\",\"p\":" + HTTP_PORT + "}";
                     byte[] out = json.getBytes(StandardCharsets.UTF_8);
-                    sock.send(new DatagramPacket(out, out.length, req.getAddress(), req.getPort()));
+                    try {
+                        sock.send(new DatagramPacket(out, out.length, req.getAddress(), req.getPort()));
+                    } catch (Throwable ignore) {
+                        // 单个回包失败（对端已关）不影响继续监听
+                    }
                 }
             } catch (Throwable t) {
-                // 端口被占用或网络切换：稍后重建 socket 继续提供发现能力
+                if (!running) return;
+                lastHealthyAt = 0;
                 long now = System.currentTimeMillis();
                 if (now - lastUdpErrLog > 60000) {
                     lastUdpErrLog = now;
-                    Logs.e("Service", "UDP " + DISCOVERY_PORT + " 不可用，2 秒后重建（本机可能暂时扫不到）", t);
+                    Logs.e("Service", "UDP " + DISCOVERY_PORT + " 中断，2 秒后重建（期间本机可能暂时扫不到）", t);
                 }
                 try {
                     Thread.sleep(2000);
@@ -379,6 +523,51 @@ public class TransferService extends Service {
                 if (sock != null) {
                     try { sock.close(); } catch (Throwable ignore) { }
                 }
+                if (udpSocket == sock) udpSocket = null;
+            }
+        }
+    }
+
+    /**
+     * 看门狗：每 8 秒走环回地址问自己一句。socket「还在但不收包」时不会抛任何异常，
+     * 只能主动探测；连续收不到应答就重建监听，避免长期单向不可见。
+     */
+    private void watchdogLoop() {
+        while (running) {
+            try {
+                Thread.sleep(8000);
+            } catch (InterruptedException e) {
+                return;
+            }
+            if (!running) return;
+            if (selfProbe()) {
+                lastHealthyAt = System.currentTimeMillis();
+            } else {
+                Logs.e("Service", "自检无应答（UDP " + DISCOVERY_PORT + "），重建监听");
+                rebuild("自检无应答");
+            }
+        }
+    }
+
+    /** 走 127.0.0.1 探测自己：不依赖 Wi-Fi 是否连着，只验证 socket 真的在收包。 */
+    private boolean selfProbe() {
+        DatagramSocket probe = null;
+        try {
+            probe = new DatagramSocket();
+            probe.setSoTimeout(1200);
+            byte[] data = DISCOVER_MAGIC.getBytes(StandardCharsets.UTF_8);
+            probe.send(new DatagramPacket(data, data.length,
+                    java.net.InetAddress.getByName("127.0.0.1"), DISCOVERY_PORT));
+            byte[] buf = new byte[512];
+            DatagramPacket r = new DatagramPacket(buf, buf.length);
+            probe.receive(r);
+            String s = new String(r.getData(), 0, r.getLength(), StandardCharsets.UTF_8);
+            return s.contains("\"p\":");
+        } catch (Throwable t) {
+            return false;
+        } finally {
+            if (probe != null) {
+                try { probe.close(); } catch (Throwable ignore) { }
             }
         }
     }
@@ -386,24 +575,58 @@ public class TransferService extends Service {
     // ---------------- 极简 HTTP 服务 ----------------
 
     private void httpLoop() {
-        try {
-            httpServer = new ServerSocket();
-            httpServer.setReuseAddress(true);
-            httpServer.bind(new InetSocketAddress(HTTP_PORT));
-            while (running) {
-                final Socket s = httpServer.accept();
-                pool.execute(() -> {
+        while (running) {
+            ServerSocket ss = null;
+            try {
+                ss = new ServerSocket();
+                ss.setReuseAddress(true);
+                ss.bind(new InetSocketAddress(HTTP_PORT));
+                httpServer = ss;
+                while (running) {
+                    Socket accepted;
                     try {
-                        s.setSoTimeout(30000);
-                        handle(s);
-                    } catch (Throwable ignore) {
-                    } finally {
-                        try { s.close(); } catch (IOException ignored) { }
+                        accepted = ss.accept();
+                    } catch (Throwable acceptErr) {
+                        // 以前这里抛异常会直接结束整个方法，但监听 socket 仍占着端口：
+                        // 表现为「端口能连上却没人处理」，对端扫不到本机、传文件也卡住。
+                        // 现在退出内层循环，交给外层重建监听。
+                        if (!running) break;
+                        throw acceptErr;
                     }
-                });
+                    final Socket s = accepted;
+                    try {
+                        pool.execute(() -> {
+                            try {
+                                s.setSoTimeout(30000);
+                                handle(s);
+                            } catch (Throwable ignore) {
+                            } finally {
+                                try { s.close(); } catch (IOException ignored) { }
+                            }
+                        });
+                    } catch (Throwable rejected) {
+                        // 线程池异常（被关闭等）：关掉这条连接，监听继续
+                        try { s.close(); } catch (Throwable ignore) { }
+                    }
+                }
+            } catch (Throwable t) {
+                if (!running) return;
+                long now = System.currentTimeMillis();
+                if (now - lastHttpErrLog > 60000) {
+                    lastHttpErrLog = now;
+                    Logs.e("Service", "HTTP " + HTTP_PORT + " 监听中断，1 秒后重建", t);
+                }
+                try {
+                    Thread.sleep(1000);
+                } catch (InterruptedException e) {
+                    return;
+                }
+            } finally {
+                if (ss != null) {
+                    try { ss.close(); } catch (Throwable ignore) { }
+                }
+                if (httpServer == ss) httpServer = null;
             }
-        } catch (Throwable t) {
-            Logs.e("Service", "HTTP " + HTTP_PORT + " 监听失败", t);
         }
     }
 
@@ -683,16 +906,34 @@ public class TransferService extends Service {
         return out;
     }
 
-    /** 供 MainActivity 扫描使用：广播发现，返回 LAN 内可互传设备。 */
+    /** 供 MainActivity 扫描使用：广播 + 对上次发现的设备单播，返回 LAN 内可互传设备。 */
     static java.util.List<String> discover(Context ctx) {
         java.util.List<String> result = new java.util.ArrayList<>();
         DatagramSocket socket = null;
+        android.net.wifi.WifiManager.MulticastLock ml = null;
         try {
+            // 扫描期间持组播锁，否则部分 ROM（含 MIUI 省电）会直接丢掉广播帧
+            try {
+                android.net.wifi.WifiManager wm = (android.net.wifi.WifiManager)
+                        ctx.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                if (wm != null) {
+                    ml = wm.createMulticastLock("pocketdesk-scan");
+                    ml.setReferenceCounted(false);
+                    ml.acquire();
+                }
+            } catch (Throwable ignore) { }
             socket = new DatagramSocket(0);
             socket.setBroadcast(true);
             socket.setSoTimeout(300);
             byte[] data = DISCOVER_MAGIC.getBytes(StandardCharsets.UTF_8);
             java.util.List<java.net.InetAddress> targets = broadcastTargets();
+            // 上次发现过的设备补一遍单播：AP 隔离或广播过滤时，单播往往还通
+            for (String ip : knownDeviceIps(ctx)) {
+                try {
+                    java.net.InetAddress a = java.net.InetAddress.getByName(ip);
+                    if (!targets.contains(a)) targets.add(a);
+                } catch (Throwable ignore) { }
+            }
             long deadline = System.currentTimeMillis() + 3500;
             long nextSend = 0;
             byte[] buf = new byte[1024];
@@ -732,8 +973,30 @@ public class TransferService extends Service {
         } catch (Throwable ignore) {
         } finally {
             if (socket != null) socket.close();
+            if (ml != null) {
+                try { ml.release(); } catch (Throwable ignore) { }
+            }
         }
         return result;
+    }
+
+    /** 上次扫描到的设备 IP（存于 pocketdesk 偏好，格式「名称|ip:port」每行一条）。 */
+    private static java.util.List<String> knownDeviceIps(Context ctx) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        try {
+            String raw = ctx.getSharedPreferences("pocketdesk", Context.MODE_PRIVATE)
+                    .getString("transfer_devices", "");
+            if (raw == null || raw.isEmpty()) return out;
+            for (String line : raw.split("\\n")) {
+                int sep = line.lastIndexOf('|');
+                if (sep < 0) continue;
+                String key = line.substring(sep + 1).trim();
+                int colon = key.lastIndexOf(':');
+                String ip = colon > 0 ? key.substring(0, colon) : key;
+                if (!ip.isEmpty() && !out.contains(ip)) out.add(ip);
+            }
+        } catch (Throwable ignore) { }
+        return out;
     }
 
     private static boolean isSelf(Context ctx, String ip) {

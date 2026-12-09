@@ -1657,6 +1657,8 @@ public class MainActivity extends Activity {
         navHomeBtn.setTextColor(0xFF8B9AB8);
         navMeBtn.setTextColor(0xFF8B9AB8);
         startTransferService();
+        // 服务可能假死（端口还在、线程已停）：进页面时顺手做一次自检并拉起
+        TransferService.ensureAlive(this);
         showTransferHome();
     }
 
@@ -1704,6 +1706,8 @@ public class MainActivity extends Activity {
                 renderTransferDevices();
                 if (!found.isEmpty()) {
                     transferScanHint.setText("发现 " + found.size() + " 台设备 · 下拉可再次扫描");
+                } else if (!TransferService.responderHealthy()) {
+                    transferScanHint.setText("本机接收服务未就绪，正在自动重建 · 稍后下拉重扫");
                 } else if (!splitDevices().isEmpty()) {
                     transferScanHint.setText("本次没扫到设备 · 下方为上次发现的，可点选重试");
                 } else {
@@ -2201,9 +2205,19 @@ public class MainActivity extends Activity {
     }
 
     private String deviceLabel() {
-        String n = android.provider.Settings.Secure.getString(getContentResolver(), "bluetooth_name");
-        if (n == null || n.trim().isEmpty()) n = Build.MODEL;
-        return n == null ? "手机" : n;
+        // targetSdk 34 下读取 bluetooth_name 会抛 SecurityException（该 key 仅 targetSdk<=31 可读），
+        // 投送文本时直接闪退过；逐个 try，读不到就用型号。
+        try {
+            String n = android.provider.Settings.Global.getString(
+                    getContentResolver(), android.provider.Settings.Global.DEVICE_NAME);
+            if (n != null && !n.trim().isEmpty()) return n.trim();
+        } catch (Throwable ignore) { }
+        try {
+            String n = android.provider.Settings.Secure.getString(getContentResolver(), "bluetooth_name");
+            if (n != null && !n.trim().isEmpty()) return n.trim();
+        } catch (Throwable ignore) { }
+        String model = Build.MODEL;
+        return model == null || model.trim().isEmpty() ? "手机" : model.trim();
     }
 
     private static String enc(String s) {
