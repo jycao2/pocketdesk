@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.graphics.Typeface;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.widget.Button;
 import android.widget.FrameLayout;
@@ -15,10 +16,12 @@ import java.util.Locale;
 /**
  * 文件互传卡片：圆形头像 + 外圈环形进度。
  *
- * 两个方向共用一个壳子：
- * - 接收方：先「拒绝 / 接收」，点接收后原地变成进度（不再关窗再开一个）；
- * - 发送方：先转圈等对方确认，确认后转成按字节走的进度。
- * 传输结束都变成「✓ / ✕ + 完成按钮」，不再用 toast 一闪而过。
+ * 收发两端用同一个壳子，传输过程中两边都一直挂着这张卡：
+ * - 接收方：先「拒绝 / 接收」，点接收后原地变成进度，底部只剩「取消接收」；
+ * - 发送方：先转圈等对方确认，底部是「取消发送」，确认后原地按已发字节涨环。
+ * 结束后都变成「✓ / ✕ / 已取消 + 完成」。
+ *
+ * 传输中禁止点外面 / 返回键关窗（关掉会让人以为传输停了），只能点底部按钮。
  */
 class TransferCard {
 
@@ -37,10 +40,16 @@ class TransferCard {
     private final Button secondary;
     private final Button primary;
     private Listener listener;
+    private Runnable primaryAction;
+    private Runnable secondaryAction;
+    /** 还在「拒绝 / 接收」阶段。进入传输后置 false，否则底部按钮会被「已决定」挡住点不动。 */
+    private boolean askActive;
     private boolean decided = false;
+    private boolean locked = false;
 
     TransferCard(Activity act, String initial, String peerName, String hintText, boolean ask) {
         this.act = act;
+        this.askActive = ask;
 
         LinearLayout box = new LinearLayout(act);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -123,21 +132,31 @@ class TransferCard {
         box.addView(btns);
 
         if (!ask) {
+            // 发送方：没有可选的「接收」，先只留底部一个按钮（文案由调用方给）
             btns.setVisibility(View.GONE);
             ring.setVisibility(View.VISIBLE);
+        } else {
+            secondaryAction = () -> {
+                if (listener != null) listener.onReject();
+            };
+            primaryAction = () -> {
+                if (listener != null) listener.onAccept();
+            };
         }
 
         secondary.setOnClickListener(v -> {
             if (decided) return;
             decided = true;
-            if (listener != null) listener.onReject();
+            if (secondaryAction != null) secondaryAction.run();
             dismiss();
         });
         primary.setOnClickListener(v -> {
-            if (decided) return;
-            // 先置位：之后关窗（返回键 / 点外面）就不会被当成拒绝
-            decided = true;
-            if (listener != null) listener.onAccept();
+            // 确认接收只认一次；进入传输后底部是「取消」，不能再被这个判断挡住
+            if (askActive) {
+                if (decided) return;
+                decided = true;
+            }
+            if (primaryAction != null) primaryAction.run();
         });
 
         dlg = new AlertDialog.Builder(act).setView(box).create();
@@ -176,7 +195,52 @@ class TransferCard {
         hint.setText(text == null ? "" : text);
     }
 
-    /** 开始传输：环出现并转起来（total<=0 表示长度未知，先转圈）。 */
+    /**
+     * 进入传输阶段：环转起来，底部只留一个按钮（取消发送 / 取消接收）。
+     * 同时锁住返回键与点外面，避免误触把卡片关掉、看起来像传输中断。
+     */
+    void enterProgress(String bottomText, Runnable onCancel) {
+        decided = true;
+        askActive = false;
+        ring.setVisibility(View.VISIBLE);
+        ring.setRingColor(RingProgressView.COLOR_RUNNING);
+        ring.setIndeterminate(true);
+        setBottom(bottomText, onCancel);
+        lock();
+    }
+
+    /** 发请求还没确认时：只要一个「取消发送」，环先转着表示在等。 */
+    void enterWaiting(String bottomText, Runnable onCancel) {
+        ring.setVisibility(View.VISIBLE);
+        ring.setRingColor(RingProgressView.COLOR_RUNNING);
+        ring.setIndeterminate(true);
+        setBottom(bottomText, onCancel);
+        lock();
+    }
+
+    /** 单按钮形态：secondary 隐藏，primary 显示 text 并执行 action。 */
+    void setBottom(String text, Runnable action) {
+        btns.setVisibility(View.VISIBLE);
+        secondary.setVisibility(View.GONE);
+        primary.setVisibility(View.VISIBLE);
+        primary.setText(text == null ? "完成" : text);
+        primaryAction = action;
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(46));
+        primary.setLayoutParams(lp);
+    }
+
+    private void lock() {
+        if (locked) return;
+        locked = true;
+        try { dlg.setCanceledOnTouchOutside(false); } catch (Throwable ignore) { }
+        dlg.setOnKeyListener((d, keyCode, event) -> {
+            // 传输中把返回键吃掉：只允许点底部的取消 / 完成
+            return keyCode == KeyEvent.KEYCODE_BACK && event.getAction() == KeyEvent.ACTION_UP;
+        });
+    }
+
+    /** 开始按字节走进度（total<=0 表示长度未知，保持转圈）。 */
     void beginTransfer(long total) {
         ring.setVisibility(View.VISIBLE);
         ring.setRingColor(RingProgressView.COLOR_RUNNING);
@@ -186,7 +250,6 @@ class TransferCard {
         } else {
             ring.setIndeterminate(true);
         }
-        btns.setVisibility(View.GONE);
     }
 
     /** 已传输 done 字节；total<=0 时只更新文字不画进度。 */
@@ -221,11 +284,31 @@ class TransferCard {
         showDoneButton();
     }
 
+    /** 自己点了取消 / 对方取消：灰环 + 已取消，别用红色吓人。 */
+    void finishCancel(String text) {
+        ring.setVisibility(View.VISIBLE);
+        ring.setIndeterminate(false);
+        ring.setProgress(ring.getProgress() <= 0f ? 1f : ring.getProgress());
+        ring.setRingColor(RingProgressView.COLOR_IDLE);
+        hint.setText("已取消");
+        body.setText(text == null ? "" : text);
+        showDoneButton();
+    }
+
     private void showDoneButton() {
+        decided = true;
+        askActive = false;
         btns.setVisibility(View.VISIBLE);
         secondary.setVisibility(View.GONE);
+        primary.setVisibility(View.VISIBLE);
         primary.setText("完成");
-        primary.setOnClickListener(v -> dismiss());
+        primary.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(46)));
+        primaryAction = this::dismiss;
+        // 传输已经结束，不再需要拦返回键
+        locked = false;
+        try { dlg.setCanceledOnTouchOutside(true); } catch (Throwable ignore) { }
+        dlg.setOnKeyListener(null);
     }
 
     void show() {

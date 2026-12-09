@@ -21,6 +21,8 @@ public class RingProgressView extends View {
     public static final int COLOR_OK = 0xFF4ADE80;
     /** 失败（红） */
     public static final int COLOR_FAIL = 0xFFFB7185;
+    /** 已取消（灰，避免和失败一个观感） */
+    public static final int COLOR_IDLE = 0xFF5A6B8C;
 
     private static final long SPIN_MS = 1100L;
     private static final int SPIN_SWEEP = 90;

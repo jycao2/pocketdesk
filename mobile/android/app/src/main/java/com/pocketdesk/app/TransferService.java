@@ -54,8 +54,11 @@ public class TransferService extends Service {
     private static final ConcurrentHashMap<String, Integer> decisions = new ConcurrentHashMap<>();
     /** token -> 传输元数据（kind/fn/sz/from），confirm 后 upload 时用。 */
     private static final ConcurrentHashMap<String, String[]> offers = new ConcurrentHashMap<>();
-    /** 还没被确认的 token：用户离开应用时统一回绝，避免发送方干等 3 分钟。 */
+    /** 还没被确认的 token：界面回到前台时可以重新弹卡片，不再一律回绝。 */
     private static final java.util.Set<String> pending =
+            java.util.Collections.newSetFromMap(new ConcurrentHashMap<String, Boolean>());
+    /** 接收方点了「取消接收」的 token：读循环看到就立刻停手，半个文件不落盘。 */
+    private static final java.util.Set<String> cancelled =
             java.util.Collections.newSetFromMap(new ConcurrentHashMap<String, Boolean>());
     private static final AtomicInteger tokenSeq = new AtomicInteger(1);
 
@@ -104,7 +107,11 @@ public class TransferService extends Service {
         }
     }
 
-    /** 一次性回绝所有还没确认的请求（离开应用/退出互传页时调用）。 */
+    /**
+     * 一次性回绝所有还没确认的请求。
+     * 现在只在真正需要「清场」时用（比如用户手动清空），普通退到后台不再调用：
+     * 离开界面就回绝会让「对方刚发过来、我还没回来」的请求白白丢掉。
+     */
     static void rejectAllPending() {
         int n = 0;
         for (String t : new java.util.ArrayList<>(pending)) {
@@ -112,7 +119,25 @@ public class TransferService extends Service {
             pending.remove(t);
             n++;
         }
-        if (n > 0) Logs.i("Transfer", "离开互传界面，回绝 " + n + " 个未确认请求");
+        if (n > 0) Logs.i("Transfer", "回绝 " + n + " 个未确认请求");
+    }
+
+    /** 还在等确认的请求（token, kind, name, size, from）：界面回到前台据此重新弹卡片。 */
+    static java.util.List<String[]> pendingOffers() {
+        java.util.List<String[]> out = new java.util.ArrayList<>();
+        for (String t : new java.util.ArrayList<>(pending)) {
+            String[] meta = offers.get(t);
+            if (meta == null) continue;
+            out.add(new String[]{t, meta[0], meta[1], meta[2], meta[3]});
+        }
+        return out;
+    }
+
+    /** 接收方点「取消接收」：读循环下一轮就会退出，不落盘半截文件。 */
+    static void cancelReceive(String token) {
+        if (token == null) return;
+        cancelled.add(token);
+        Logs.i("Transfer", "本机取消接收 token=" + token);
     }
 
     /** 读取接收历史（JSON 数组）：{k:text|file, n:名称, s:大小, t:时间, y:类型, p:路径, c:文本, f:来源}。 */
@@ -397,6 +422,16 @@ public class TransferService extends Service {
         } catch (Throwable ignore) { }
     }
 
+    /** 对方取消投送：通知界面把还在等确认的卡片收掉。 */
+    private void broadcastCancel(String token) {
+        try {
+            Intent in = new Intent("com.pocketdesk.TRANSFER_CANCEL");
+            in.setPackage(getPackageName());
+            in.putExtra("token", token);
+            sendBroadcast(in);
+        } catch (Throwable ignore) { }
+    }
+
     private void notifyDone(String name, boolean ok, String detail) {
         createChannel();
         Notification.Builder b;
@@ -573,11 +608,16 @@ public class TransferService extends Service {
                 return;
             }
             if (!running) return;
-            if (selfProbe()) {
+            // UDP 与 HTTP 要分别自检：只探 UDP 的话，HTTP 监听线程死了也发现不了——
+            // 表现为「对方扫得到我这台机、一发文件就连接失败」，正是单向收不到的典型症状。
+            boolean udpOk = selfProbe();
+            boolean httpOk = udpOk && httpSelfProbe();
+            if (udpOk && httpOk) {
                 lastHealthyAt = System.currentTimeMillis();
             } else {
-                Logs.e("Service", "自检无应答（UDP " + DISCOVERY_PORT + "），重建监听");
-                rebuild("自检无应答");
+                Logs.e("Service", (udpOk ? "HTTP" : "UDP") + " 自检无应答（UDP " + DISCOVERY_PORT
+                        + " / HTTP " + HTTP_PORT + "），重建监听");
+                rebuild(udpOk ? "HTTP 自检无应答" : "UDP 自检无应答");
             }
         }
     }
@@ -606,6 +646,28 @@ public class TransferService extends Service {
     }
 
     // ---------------- 极简 HTTP 服务 ----------------
+
+    /** 走 127.0.0.1 探测自己的 HTTP 接收口：能回 200 才算真的能收文件。 */
+    private boolean httpSelfProbe() {
+        java.net.Socket s = null;
+        try {
+            s = new java.net.Socket();
+            s.connect(new java.net.InetSocketAddress("127.0.0.1", HTTP_PORT), 1200);
+            s.setSoTimeout(1500);
+            String req = "GET /ping HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+            s.getOutputStream().write(req.getBytes(StandardCharsets.ISO_8859_1));
+            s.getOutputStream().flush();
+            byte[] buf = new byte[64];
+            int n = s.getInputStream().read(buf);
+            return n > 0 && new String(buf, 0, n, StandardCharsets.ISO_8859_1).contains("200");
+        } catch (Throwable t) {
+            return false;
+        } finally {
+            if (s != null) {
+                try { s.close(); } catch (Throwable ignore) { }
+            }
+        }
+    }
 
     private void httpLoop() {
         while (running) {
@@ -708,9 +770,20 @@ public class TransferService extends Service {
             pending.add(token);
             offers.put(token, new String[]{kind, fn, sz, from});
             Logs.i("Transfer", "收到投送请求 kind=" + kind + " name=" + fn + " size=" + sz
-                    + " from=" + from + " token=" + token);
+                    + " from=" + from + " token=" + token + " 来自 " + s.getInetAddress().getHostAddress());
             notifyOffer(token, kind, fn, sz, from);
             json(os, "{\"token\":\"" + token + "\"}");
+        } else if ("GET".equals(method) && "/cancel".equals(path)) {
+            // 发送方点了「取消发送」：立刻作废，别让接收方还挂着卡片等
+            String token = param(query, "token", "");
+            if (!token.isEmpty()) {
+                decisions.put(token, -1);
+                pending.remove(token);
+                offers.remove(token);
+                Logs.i("Transfer", "对方取消投送 token=" + token);
+                broadcastCancel(token);
+            }
+            json(os, "{\"ok\":true}");
         } else if ("GET".equals(method) && "/status".equals(path)) {
             String token = param(query, "token", "");
             int state = token.isEmpty() ? -1 : (decisions.getOrDefault(token, -1));
@@ -740,11 +813,15 @@ public class TransferService extends Service {
                 reportProgress(token, 0, contentLength);
                 String saved = saveFile(in, fn, contentLength, token);
                 ok = saved != null;
+                boolean wasCancelled = cancelled.remove(token);
                 if (ok) {
                     addHistory("file", safeName(fn), humanSize(contentLength),
                             guessMime(safeName(fn)), saved, "", from);
                 }
-                notifyDone(fn, ok, ok ? "" : "写入下载目录失败");
+                // 用户自己取消的，不要再发一条「接收失败」的通知吓人
+                if (!wasCancelled) {
+                    notifyDone(fn, ok, ok ? "" : "写入下载目录失败");
+                }
                 reportFinish(token, ok, saved);
             }
             if (ok) {
@@ -801,6 +878,11 @@ public class TransferService extends Service {
             int remain = length > 0 ? length : Integer.MAX_VALUE;
             int lastPct = -1;
             while (remain > 0) {
+                // 接收方点了「取消接收」：立刻停手，半截数据直接丢掉，不写进下载目录
+                if (token != null && cancelled.contains(token)) {
+                    Logs.i("Transfer", "接收已取消，丢弃已收 " + bos.size() + " 字节 token=" + token);
+                    return null;
+                }
                 int want = Math.min(buf.length, remain);
                 int n = in.read(buf, 0, want);
                 if (n < 0) break;

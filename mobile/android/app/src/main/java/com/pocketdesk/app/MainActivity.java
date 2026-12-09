@@ -142,6 +142,9 @@ public class MainActivity extends Activity {
     private LinearLayout transferDeleteBar;
     private Button transferDeleteBtn;
     private String selectedTransferDevice = null;   // "名称|ip:port"
+    /** 本次扫描到的设备（不回放历史缓存：对方不在了就不该继续显示）。 */
+    private final java.util.List<String> scannedDevices = new java.util.ArrayList<>();
+    private boolean transferScanning = false;
     private Uri pendingTransferUri = null;
     private String pendingTransferName = null;
     private long pendingTransferSize = 0;
@@ -153,6 +156,12 @@ public class MainActivity extends Activity {
     /** 正在显示环形进度的互传卡片（接收方）。 */
     private TransferCard progressCard;
     private String progressToken;
+    /** 接收方还没点「接收」的请求 token：对方取消 / 回到前台重弹时用来对号。 */
+    private String waitingOfferToken;
+    /** 接收方自己点了「取消接收」的 token：收尾回调据此不再报「失败」。 */
+    private String receiveCancelToken;
+    /** 发送方弹窗（等待确认 / 传输中）。 */
+    private TransferCard sendCard;
     /** 接收进度出口：TransferService 在 HTTP 线程回调，这里 post 回主线程画环。 */
     private final TransferService.TransferProgress progressSink = new TransferService.TransferProgress() {
         @Override
@@ -166,6 +175,12 @@ public class MainActivity extends Activity {
         @Override
         public void onFinish(String token, final boolean ok, final String path) {
             if (progressCard == null || !token.equals(progressToken)) return;
+            // 用户自己点了「取消接收」：界面已经显示「已取消」，别再被失败态盖掉
+            if (token.equals(receiveCancelToken)) {
+                receiveCancelToken = null;
+                TransferService.setProgressSink(null);
+                return;
+            }
             main.post(() -> {
                 if (progressCard == null || !token.equals(progressToken)) return;
                 if (ok) {
@@ -183,6 +198,11 @@ public class MainActivity extends Activity {
         @Override
         public void onReceive(Context context, Intent intent) {
             try {
+                String action = intent.getAction();
+                if ("com.pocketdesk.TRANSFER_CANCEL".equals(action)) {
+                    onPeerCancelled(intent.getStringExtra("token"));
+                    return;
+                }
                 showReceiveDialog(intent.getStringExtra("token"),
                         intent.getStringExtra("name"), intent.getStringExtra("size"),
                         intent.getStringExtra("from"), intent.getStringExtra("kind"));
@@ -191,6 +211,33 @@ public class MainActivity extends Activity {
             }
         }
     };
+
+    /** 发送方点了取消：把还在等确认的卡片收掉，别让人对着空气点「接收」。 */
+    private void onPeerCancelled(String token) {
+        if (token == null) return;
+        if (token.equals(waitingOfferToken)) {
+            waitingOfferToken = null;
+            if (receiveDialog != null && receiveDialog.isShowing()) {
+                receiveDialog.dismiss();
+                receiveDialog = null;
+            }
+            toast("对方取消了发送");
+            Logs.i("Transfer", "对方取消投送，已收起接收卡片 token=" + token);
+        }
+    }
+
+    /** 回到前台时补弹上次没处理的接收请求（含离开应用期间收到的）。 */
+    private void showPendingOfferIfAny() {
+        if (!appVisible) return;
+        if (progressCard != null && progressCard.isShowing()) return;
+        if (sendCard != null && sendCard.isShowing()) return;
+        if (waitingOfferToken != null) return;
+        java.util.List<String[]> list = TransferService.pendingOffers();
+        if (list.isEmpty()) return;
+        String[] o = list.get(list.size() - 1);   // 只弹最新一条，其余的等这条处理完再说
+        Logs.i("Transfer", "回到前台补弹接收请求 token=" + o[0] + " name=" + o[2]);
+        showReceiveDialog(o[0], o[2], o[3], o[4], o[1]);
+    }
     private final BroadcastReceiver transferTextReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
@@ -319,6 +366,24 @@ public class MainActivity extends Activity {
         applyBetaMarks();
         // 局域网互传（AirDrop 风格）
         findViewById(R.id.transferRow).setOnClickListener(v -> showTransfer());
+        // 点雷达中间的「我」= 重新扫描；按下给一点缩放反馈，让人知道这里能点
+        View radarBox = findViewById(R.id.radarBox);
+        radarBox.setOnClickListener(v -> {
+            if (transferScanning) {
+                toast("正在扫描，稍等一下");
+                return;
+            }
+            scanTransferDevices();
+        });
+        radarBox.setOnTouchListener((v, e) -> {
+            if (e.getAction() == android.view.MotionEvent.ACTION_DOWN) {
+                v.animate().scaleX(0.94f).scaleY(0.94f).setDuration(110).start();
+            } else if (e.getAction() == android.view.MotionEvent.ACTION_UP
+                    || e.getAction() == android.view.MotionEvent.ACTION_CANCEL) {
+                v.animate().scaleX(1f).scaleY(1f).setDuration(110).start();
+            }
+            return false;
+        });
         findViewById(R.id.transferBackBtn).setOnClickListener(v -> showNav("me"));
         findViewById(R.id.transferHistoryBtn).setOnClickListener(v -> showTransferHistory());
         findViewById(R.id.transferTextBtn).setOnClickListener(v -> showTransferText());
@@ -1273,6 +1338,10 @@ public class MainActivity extends Activity {
         }
         registerTransferReceiver();
         registerTransferTextReceiver();
+        // 回到前台：把接收服务拉活；上次没来得及处理的投送请求补弹出来
+        // （以前离开应用就一律回绝，对方发了文件这边回来什么都看不到）
+        TransferService.ensureAlive(this);
+        main.postDelayed(this::showPendingOfferIfAny, 500);
         // 回到前台：首页正在显示就立刻刷新一遍在线状态（可能刚开机/刚断网）
         if (homePanel != null && homePanel.getVisibility() == View.VISIBLE
                 && navShell != null && navShell.getVisibility() == View.VISIBLE) {
@@ -1288,27 +1357,22 @@ public class MainActivity extends Activity {
 
     /**
      * 离开应用（回桌面、切到别的 App、按返回退出）时：
-     * - 未确认的接收弹窗一律回绝，避免发送方干等 3 分钟；
-     * - 已经开始传输的不受影响，前台服务继续收完并落通知。
+     * 已经开始 / 还没确认的接收请求都**保留**，等用户回来再弹。
+     * 以前这里一律回绝，导致「对方明明发了、我回来什么都没有」；
+     * 现在发送方那边有「取消发送」，不会白等，也不需要这边替他取消。
      */
     @Override
     protected void onStop() {
         super.onStop();
         stopHomeProbe();   // 退到后台不再轮询在线状态，省电
-        try {
-            if (receiveDialog != null) {
-                if (receiveDialog.isShowing()) receiveDialog.cancel();  // 触发 onCancel -> 回绝
-                receiveDialog = null;
-            }
-            TransferService.rejectAllPending();
-        } catch (Throwable ignore) { }
     }
 
     private void registerTransferReceiver() {
         if (transferReceiverRegistered) return;
         try {
-            ContextCompat.registerReceiver(this, transferOfferReceiver,
-                    new IntentFilter("com.pocketdesk.TRANSFER_OFFER"),
+            IntentFilter f = new IntentFilter("com.pocketdesk.TRANSFER_OFFER");
+            f.addAction("com.pocketdesk.TRANSFER_CANCEL");
+            ContextCompat.registerReceiver(this, transferOfferReceiver, f,
                     ContextCompat.RECEIVER_NOT_EXPORTED);
             transferReceiverRegistered = true;
         } catch (Throwable ignore) { }
@@ -1687,6 +1751,9 @@ public class MainActivity extends Activity {
         stopHomeProbe();
         navHomeBtn.setTextColor(0xFF8B9AB8);
         navMeBtn.setTextColor(0xFF8B9AB8);
+        // 每次从「我的」进来都当新的一次：设备列表清空，只显示这一轮扫到的
+        scannedDevices.clear();
+        selectedTransferDevice = null;
         startTransferService();
         // 服务可能假死（端口还在、线程已停）：进页面时顺手做一次自检并拉起
         TransferService.ensureAlive(this);
@@ -1705,7 +1772,7 @@ public class MainActivity extends Activity {
         scanTransferDevices();
     }
 
-    /** 雷达脉冲动画：透明圆由小变大循环，模拟扫描波。 */
+    /** 雷达脉冲动画：透明圆由小变大循环，模拟扫描波。只在扫描中跑。 */
     private void startRadarAnimation() {
         if (radarPulse == null) return;
         android.view.animation.Animation anim = new android.view.animation.ScaleAnimation(0.35f, 1f, 0.35f, 1f,
@@ -1717,32 +1784,51 @@ public class MainActivity extends Activity {
         radarPulse.startAnimation(anim);
     }
 
+    /** 扫描结束回到静态：脉冲圈停住并复位，不转的时候不该还在动。 */
+    private void stopRadarAnimation() {
+        if (radarPulse == null) return;
+        radarPulse.clearAnimation();
+        radarPulse.setScaleX(1f);
+        radarPulse.setScaleY(1f);
+    }
+
     /** 扫描局域网内同 App 设备（后台线程，结果回主线程渲染）。 */
     private void scanTransferDevices() {
+        if (transferScanning) return;
+        transferScanning = true;
         transferScanHint.setText("正在发现附近的设备…");
+        renderTransferDevices();   // 顺势把「没有发现设备」那句话收起来
         radarProgress.setVisibility(View.VISIBLE);
         startRadarAnimation();
         new Thread(() -> {
             final java.util.List<String> found = TransferService.discover(this);
             main.post(() -> {
+                transferScanning = false;
                 radarProgress.setVisibility(View.GONE);
-                // 扫描结果为空时保留上一次的设备列表（对方可能刚被系统杀掉/休眠，
-                // 用户仍可按上次地址再试），不要把列表和已选设备清空
+                stopRadarAnimation();
+                // 只显示这次真正扫到的：上次遗留的设备不再回放，
+                // 免得点了一台其实已经退出/关机的机器，白等一场
+                scannedDevices.clear();
+                scannedDevices.addAll(found);
+                // 仅作为下次扫描的单播目标（广播被 AP 隔离时也能找到），界面不再显示这份缓存
                 if (!found.isEmpty()) {
-                    prefs.edit().putString("transfer_devices", joinDevices(found)).apply();
-                    if (selectedTransferDevice != null && !found.contains(selectedTransferDevice)) {
-                        selectedTransferDevice = null;
+                    StringBuilder sb = new StringBuilder();
+                    for (String s : found) {
+                        if (sb.length() > 0) sb.append('\n');
+                        sb.append(s);
                     }
+                    prefs.edit().putString("transfer_devices", sb.toString()).apply();
+                }
+                if (selectedTransferDevice != null && !found.contains(selectedTransferDevice)) {
+                    selectedTransferDevice = null;
                 }
                 renderTransferDevices();
                 if (!found.isEmpty()) {
-                    transferScanHint.setText("发现 " + found.size() + " 台设备 · 下拉可再次扫描");
+                    transferScanHint.setText("发现 " + found.size() + " 台设备 · 点上面的「我」可再扫一次");
                 } else if (!TransferService.responderHealthy()) {
-                    transferScanHint.setText("本机接收服务未就绪，正在自动重建 · 稍后下拉重扫");
-                } else if (!splitDevices().isEmpty()) {
-                    transferScanHint.setText("本次没扫到设备 · 下方为上次发现的，可点选重试");
+                    transferScanHint.setText("本机接收服务未就绪，正在自动重建 · 点上面的「我」重扫");
                 } else {
-                    transferScanHint.setText("没有发现设备 · 对方需打开本 App 且在同一 Wi-Fi");
+                    transferScanHint.setText("没扫到设备 · 让对方打开本 App 并连同一 Wi-Fi，点上面的「我」再扫");
                 }
             });
         }, "pd-transfer-scan").start();
@@ -2014,30 +2100,17 @@ public class MainActivity extends Activity {
         cancelHistoryMulti();
     }
 
-    private String joinDevices(java.util.List<String> list) {
-        StringBuilder sb = new StringBuilder();
-        for (String s : list) {
-            if (sb.length() > 0) sb.append('\n');
-            sb.append(s);
-        }
-        return sb.toString();
-    }
-
+    /** 附近设备：只认本次扫描到的，不再回放上次的缓存设备。 */
     private java.util.List<String> splitDevices() {
-        java.util.List<String> out = new java.util.ArrayList<>();
-        String raw = prefs.getString("transfer_devices", "");
-        if (raw == null || raw.isEmpty()) return out;
-        for (String s : raw.split("\\n")) {
-            if (!s.trim().isEmpty()) out.add(s.trim());
-        }
-        return out;
+        return new java.util.ArrayList<>(scannedDevices);
     }
 
     /** 渲染附近设备：圆形头像 + 名称 + 状态，点选高亮作为发送目标。 */
     private void renderTransferDevices() {
         transferDeviceList.removeAllViews();
         java.util.List<String> devices = splitDevices();
-        transferDeviceEmpty.setVisibility(devices.isEmpty() ? View.VISIBLE : View.GONE);
+        // 扫描中先不喊「没有发现设备」，等这一轮出结果再说
+        transferDeviceEmpty.setVisibility(devices.isEmpty() && !transferScanning ? View.VISIBLE : View.GONE);
         for (String item : devices) {
             int sep = item.lastIndexOf('|');
             if (sep < 0) continue;
@@ -2126,54 +2199,118 @@ public class MainActivity extends Activity {
         final String from = deviceLabel();
 
         // 发送方也用同一张卡片：等对方确认时转圈，确认后按已发字节涨环
-        final TransferCard card = new TransferCard(this, peer, peer, "正在请求对方接收…", false);
+        final java.util.concurrent.atomic.AtomicBoolean cancelled =
+                new java.util.concurrent.atomic.AtomicBoolean(false);
+        final TransferCard card = new TransferCard(this, peer, peer, "等待对方接收…", false);
         card.setBody(name + "\n" + humanSize(size));
+        card.enterWaiting("取消发送", () -> {
+            cancelled.set(true);
+            card.setHint("正在取消…");
+            Logs.i("Transfer", "用户取消发送 " + name);
+        });
+        card.setDismissAction(() -> {
+            if (sendCard == card) sendCard = null;
+        });
+        sendCard = card;
         card.show();
 
         new Thread(() -> {
             String token = null;
             String msg = null;
             boolean ok = false;
+            boolean wasCancelled = false;
             try {
                 String offerUrl = base + "/offer?kind=file&fn=" + enc(name)
                         + "&sz=" + enc(humanSize(size)) + "&from=" + enc(from);
-                String offerResp = http(offerUrl, null, 0L, 8000);
-                org.json.JSONObject jo = new org.json.JSONObject(offerResp);
-                token = jo.optString("token", "");
-                if (token.isEmpty()) throw new Exception("设备未返回任务号");
-
-                // 等待对方确认（最长 3 分钟）
-                long deadline = System.currentTimeMillis() + 180000;
-                int state = 0;
-                while (System.currentTimeMillis() < deadline) {
-                    String st = http(base + "/status?token=" + enc(token), null, 0L, 6000);
-                    state = new org.json.JSONObject(st).optInt("state", -1);
-                    if (state != 0) break;
-                    Thread.sleep(700);
+                // 对方服务可能正在重建监听：失败再来一次，别一碰就报错
+                String offerResp = null;
+                Throwable offerErr = null;
+                for (int attempt = 1; attempt <= 2 && !cancelled.get(); attempt++) {
+                    try {
+                        offerResp = http(offerUrl, null, 0L, 8000);
+                        offerErr = null;
+                        break;
+                    } catch (Throwable t) {
+                        offerErr = t;
+                        if (attempt < 2) {
+                            Logs.e("Transfer", "投送请求失败，1 秒后重试（第 " + attempt + " 次）", t);
+                            try { Thread.sleep(1000); } catch (InterruptedException ignore) { }
+                        }
+                    }
                 }
-                if (state == -1) {
-                    msg = "对方拒绝接收或未在 3 分钟内确认";
-                } else if (state == 1) {
-                    InputStream stream = getContentResolver().openInputStream(uri);
-                    if (stream == null) throw new Exception("无法读取所选文件");
-                    main.post(() -> {
-                        card.setHint("对方已接收，正在发送…");
-                        card.beginTransfer(size);
-                    });
-                    String resp = http(base + "/upload?token=" + enc(token) + "&fn=" + enc(name),
-                            stream, size, 180000,
-                            (done, total) -> main.post(() -> card.progress(done, total)));
-                    org.json.JSONObject ur = new org.json.JSONObject(resp);
-                    ok = ur.optBoolean("ok", false);
-                    msg = ok ? "已发送到 " + peer : "发送失败：" + ur.optString("msg", "未知错误");
+                if (cancelled.get()) {
+                    wasCancelled = true;
+                } else {
+                    if (offerResp == null) {
+                        throw offerErr != null ? offerErr : new Exception("对方没有响应");
+                    }
+                    org.json.JSONObject jo = new org.json.JSONObject(offerResp);
+                    token = jo.optString("token", "");
+                    if (token.isEmpty()) throw new Exception("设备未返回任务号");
+                    Logs.i("Transfer", "已发出投送请求 token=" + token + " 目标=" + peer);
+
+                    // 等待对方确认（最长 3 分钟）；期间随时可以点「取消发送」
+                    long deadline = System.currentTimeMillis() + 180000;
+                    int state = 0;
+                    while (System.currentTimeMillis() < deadline) {
+                        if (cancelled.get()) break;
+                        String st = http(base + "/status?token=" + enc(token), null, 0L, 6000);
+                        state = new org.json.JSONObject(st).optInt("state", -1);
+                        if (state != 0) break;
+                        Thread.sleep(700);
+                    }
+                    if (cancelled.get()) {
+                        wasCancelled = true;
+                    } else if (state == -1) {
+                        msg = "对方拒绝接收或未在 3 分钟内确认";
+                    } else if (state == 1) {
+                        InputStream stream = getContentResolver().openInputStream(uri);
+                        if (stream == null) throw new Exception("无法读取所选文件");
+                        main.post(() -> {
+                            card.setHint("正在发送…");
+                            card.beginTransfer(size);
+                        });
+                        String resp = http(base + "/upload?token=" + enc(token) + "&fn=" + enc(name),
+                                stream, size, 180000,
+                                (done, total) -> main.post(() -> card.progress(done, total)), cancelled);
+                        org.json.JSONObject ur = new org.json.JSONObject(resp);
+                        ok = ur.optBoolean("ok", false);
+                        msg = ok ? "已发送到 " + peer : "发送失败：" + ur.optString("msg", "未知错误");
+                    }
                 }
             } catch (Throwable t) {
-                msg = "发送失败：" + (t.getMessage() == null ? t.toString() : t.getMessage());
+                if (cancelled.get()) {
+                    wasCancelled = true;
+                } else {
+                    String detail = t.getMessage() == null ? t.toString() : t.getMessage();
+                    String low = detail.toLowerCase(Locale.ROOT);
+                    if (low.contains("reset") || low.contains("broken") || low.contains("pipe")) {
+                        msg = "对方中断了接收（传输已停止）";
+                    } else if (low.contains("refused") || low.contains("timed out")
+                            || low.contains("timeout") || low.contains("unreachable")
+                            || low.contains("failed to connect")) {
+                        msg = "对方没有响应，可能已退出互传 · 点上面的「我」重扫后再试";
+                    } else {
+                        msg = "发送失败：" + detail;
+                    }
+                }
+            }
+            if (wasCancelled || cancelled.get()) {
+                // 告诉对方我们要撤了，别让人家对着卡片干等
+                if (token != null) {
+                    try { http(base + "/cancel?token=" + enc(token), null, 0L, 5000); }
+                    catch (Throwable ignore) { }
+                }
+                msg = "已取消发送";
+                ok = false;
             }
             final boolean fOk = ok;
+            final boolean fCancelled = wasCancelled || cancelled.get();
             final String fMsg = msg;
+            Logs.i("Transfer", "发送结束 " + (fOk ? "成功" : (fCancelled ? "已取消" : "失败")) + "：" + fMsg);
             main.post(() -> {
-                if (fOk) card.finishOk(fMsg == null ? "已发送完成" : fMsg);
+                if (fCancelled) card.finishCancel(fMsg == null ? "已取消发送" : fMsg);
+                else if (fOk) card.finishOk(fMsg == null ? "已发送完成" : fMsg);
                 else card.finishFail(fMsg == null ? "传输失败" : fMsg);
                 if (fOk) {
                     selectedTransferDevice = null;
@@ -2281,61 +2418,80 @@ public class MainActivity extends Activity {
 
     /** 发送 HTTP 请求：body 为 null 时 GET，否则 POST 流式上传。 */
     private String http(String url, InputStream body, long length, int timeout) throws Exception {
-        return http(url, body, length, timeout, null);
+        return http(url, body, length, timeout, null, null);
     }
 
     /** 发送 HTTP 请求：body 为 null 时 GET，否则 POST 流式上传。 */
     private String http(String url, InputStream body, long length, int timeout,
                         ByteProgress cb) throws Exception {
+        return http(url, body, length, timeout, cb, null);
+    }
+
+    /**
+     * 带取消开关的版本：cancel 置位后上传立刻断开（finally 里 disconnect），
+     * 对方那一侧会立刻感知到中断，不会对着一个死连接等 30 秒超时。
+     */
+    private String http(String url, InputStream body, long length, int timeout,
+                        ByteProgress cb, java.util.concurrent.atomic.AtomicBoolean cancel) throws Exception {
         java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
-        c.setConnectTimeout(timeout);
-        c.setReadTimeout(timeout);
-        c.setDoInput(true);
-        if (body != null) {
-            c.setRequestMethod("POST");
-            c.setDoOutput(true);
-            c.setFixedLengthStreamingMode(length > 0 ? length : 0);
-            c.setRequestProperty("Content-Type", "application/octet-stream");
-            try (OutputStream os = c.getOutputStream()) {
-                byte[] buf = new byte[16384];
-                int n;
-                long sent = 0;
-                int lastPct = -1;
-                while ((n = body.read(buf)) > 0) {
-                    os.write(buf, 0, n);
-                    sent += n;
-                    // 每 1% 回调一次，环形进度够顺滑又不至于把主线程刷爆
-                    if (cb != null && length > 0) {
-                        int pct = (int) (sent * 100L / length);
-                        if (pct != lastPct) {
-                            lastPct = pct;
-                            cb.onBytes(sent, length);
+        try {
+            c.setConnectTimeout(timeout);
+            c.setReadTimeout(timeout);
+            c.setDoInput(true);
+            if (body != null) {
+                c.setRequestMethod("POST");
+                c.setDoOutput(true);
+                c.setFixedLengthStreamingMode(length > 0 ? length : 0);
+                c.setRequestProperty("Content-Type", "application/octet-stream");
+                try (OutputStream os = c.getOutputStream()) {
+                    byte[] buf = new byte[16384];
+                    int n;
+                    long sent = 0;
+                    int lastPct = -1;
+                    while ((n = body.read(buf)) > 0) {
+                        if (cancel != null && cancel.get()) throw new java.io.IOException("已取消发送");
+                        os.write(buf, 0, n);
+                        sent += n;
+                        // 每 1% 回调一次，环形进度够顺滑又不至于把主线程刷爆
+                        if (cb != null && length > 0) {
+                            int pct = (int) (sent * 100L / length);
+                            if (pct != lastPct) {
+                                lastPct = pct;
+                                cb.onBytes(sent, length);
+                            }
                         }
                     }
+                } finally {
+                    try { body.close(); } catch (Exception ignore) { }
                 }
-            } finally {
-                try { body.close(); } catch (Exception ignore) { }
+            } else {
+                c.setRequestMethod("GET");
             }
-        } else {
-            c.setRequestMethod("GET");
+            int code = c.getResponseCode();
+            java.io.InputStream is = code >= 400 ? c.getErrorStream() : c.getInputStream();
+            StringBuilder sb = new StringBuilder();
+            if (is != null) {
+                java.io.BufferedReader r = new java.io.BufferedReader(
+                        new java.io.InputStreamReader(is, StandardCharsets.UTF_8));
+                String line;
+                while ((line = r.readLine()) != null) sb.append(line);
+                r.close();
+            }
+            return sb.toString();
+        } finally {
+            try { c.disconnect(); } catch (Throwable ignore) { }
         }
-        int code = c.getResponseCode();
-        java.io.InputStream is = code >= 400 ? c.getErrorStream() : c.getInputStream();
-        StringBuilder sb = new StringBuilder();
-        if (is != null) {
-            java.io.BufferedReader r = new java.io.BufferedReader(
-                    new java.io.InputStreamReader(is, StandardCharsets.UTF_8));
-            String line;
-            while ((line = r.readLine()) != null) sb.append(line);
-            r.close();
-        }
-        c.disconnect();
-        return sb.toString();
     }
 
     /** 前台收到 /offer 广播：弹出接收确认（AirDrop 风格卡片）。 */
     private void showReceiveDialog(String token, String name, String size, String from, String kind) {
         if (token == null) return;
+        // 不在前台就别弹：窗口在后台建出来用户看不见，回来时又因为「已经有一张卡」不再补弹。
+        // 请求本身留在服务里，回到前台由 showPendingOfferIfAny() 统一弹。
+        if (!appVisible) {
+            Logs.i("Transfer", "应用不在前台，接收请求先留存 token=" + token);
+            return;
+        }
         boolean isText = "text".equals(kind);
         final String fFrom = from == null || from.isEmpty() ? "未知设备" : from;
         // 文件走「头像 + 环形进度」卡片，接收后原地转进度；文本仍然只是看一眼，不需要进度
@@ -2450,24 +2606,37 @@ public class MainActivity extends Activity {
         card.setListener(new TransferCard.Listener() {
             @Override
             public void onAccept() {
+                waitingOfferToken = null;
                 progressCard = card;
                 progressToken = token;
                 TransferService.setProgressSink(progressSink);
                 card.setHint("正在接收…");
-                card.beginTransfer(0);   // 真实长度要等 /upload 的 Content-Length，先转圈
+                // 接收中底部只留一个「取消接收」：和发送方的「取消发送」对称
+                card.enterProgress("取消接收", () -> {
+                    receiveCancelToken = token;
+                    TransferService.cancelReceive(token);
+                    card.finishCancel("已取消接收，对方会看到传输中断");
+                    TransferService.setProgressSink(null);
+                    toast("已取消接收");
+                });
                 TransferService.respond(token, true);
                 toast("已确认接收");
             }
 
             @Override
             public void onReject() {
+                waitingOfferToken = null;
                 TransferService.respond(token, false);
                 toast("已拒绝接收");
             }
         });
         // 关窗（返回键 / 点外面）且还没点接收，等同于拒绝，别让对方干等 3 分钟
-        card.setCancelAction(() -> TransferService.respond(token, false));
+        card.setCancelAction(() -> {
+            waitingOfferToken = null;
+            TransferService.respond(token, false);
+        });
         card.setDismissAction(() -> {
+            if (token.equals(waitingOfferToken)) waitingOfferToken = null;
             if (progressCard == card) {
                 progressCard = null;
                 progressToken = null;
@@ -2482,6 +2651,7 @@ public class MainActivity extends Activity {
             progressCard = null;
             TransferService.setProgressSink(null);
         }
+        waitingOfferToken = token;
         progressCard = card;
         progressToken = token;
         receiveDialog = card.dialog();

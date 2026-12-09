@@ -657,12 +657,15 @@
                                 android:textStyle="bold" />
                         </LinearLayout>
 
-                        <!-- 雷达扫描区 -->
+                        <!-- 雷达扫描区：点中间的「我」可再扫一次 -->
                         <FrameLayout
+                            android:id="@+id/radarBox"
                             android:layout_width="200dp"
                             android:layout_height="200dp"
                             android:layout_gravity="center_horizontal"
-                            android:layout_marginTop="6dp">
+                            android:layout_marginTop="6dp"
+                            android:clickable="true"
+                            android:focusable="true">
 
                             <View
                                 android:layout_width="200dp"
@@ -735,7 +738,7 @@
                             android:layout_height="wrap_content"
                             android:layout_marginTop="10dp"
                             android:lineSpacingExtra="4dp"
-                            android:text="没有发现设备。对方需打开本 App，并确保两台手机在同一 Wi-Fi。"
+                            android:text="扫描到的设备会显示在这里"
                             android:textColor="#8b9ab8"
                             android:textSize="12sp" />
 
