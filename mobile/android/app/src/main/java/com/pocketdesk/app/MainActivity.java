@@ -531,11 +531,11 @@ public class MainActivity extends Activity {
 
         if (wan) {
             modeHint.setText("在外网/流量下连接家中的电脑：在电脑端「连接与安全」页复制带「公网」标记的 IPv6 地址，粘贴到下方。地址变更后需重新复制。");
-            addressEdit.setHint("粘贴公网地址，如 http://[2409:..]:8788");
+            addressEdit.setHint("粘贴公网地址，如 http://[2409:..]:18788");
             statusText.setText("首次连接需在电脑窗口查看 6 位配对码。\n公网模式：手机使用移动流量（需支持 IPv6），电脑端服务保持运行。");
         } else {
             modeHint.setText("电脑和手机连同一个 Wi-Fi，点「自动发现」即可找到电脑。");
-            addressEdit.setHint("例如 http://192.168.1.10:8788");
+            addressEdit.setHint("例如 http://192.168.1.10:18788");
             statusText.setText("首次连接需在电脑窗口查看 6 位配对码。\n手机与电脑必须连接同一个 Wi-Fi。");
         }
 
@@ -1612,18 +1612,52 @@ public class MainActivity extends Activity {
         addressEdit.setText(url);
         Toast.makeText(this, "正在连接 " + url + " …", Toast.LENGTH_SHORT).show();
         // 先探测再进网页面板：连不上就留在首页提示，避免黑屏等待 TCP 超时
-        probeAndConnect(java.util.Collections.singletonList(url), true);
+        java.util.List<String> candidates = new java.util.ArrayList<>();
+        candidates.add(url);
+        // 用户只输了 IP（没带端口）时，端口是我们猜的：新旧默认口都试一遍，
+        // 免得新装电脑换了默认口、旧版 App 还死盯着 8788。
+        if (urlPortImplied) {
+            String legacy = withPort(url, LEGACY_PORT);
+            if (legacy != null && !legacy.equals(url)) candidates.add(legacy);
+        }
+        probeAndConnect(candidates, true);
     }
+
+    /** 把 URL 末尾的端口换成指定值；解析失败返回 null。 */
+    private String withPort(String url, int port) {
+        if (url == null) return null;
+        int scheme = url.indexOf("://");
+        int start = scheme >= 0 ? scheme + 3 : 0;
+        int pathAt = url.indexOf('/', start);
+        String head = pathAt > 0 ? url.substring(0, pathAt) : url;
+        String tail = pathAt > 0 ? url.substring(pathAt) : "";
+        if (head.startsWith("http://[") || head.startsWith("https://[")) {
+            int close = head.lastIndexOf(']');
+            if (close < 0) return null;
+            return head.substring(0, close + 1) + ":" + port + tail;
+        }
+        int colon = head.lastIndexOf(':');
+        if (colon <= scheme + 2) return null;   // 没有端口或只是协议冒号
+        return head.substring(0, colon) + ":" + port + tail;
+    }
+
+    /** 电脑端默认端口（v1.0.47 起 18788；8788 是旧默认口，仅作兼容兜底）。 */
+    private static final int DEFAULT_PORT = 18788;
+    private static final int LEGACY_PORT = 8788;
+    /** 输入里没带端口、端口是猜的：探测时允许再试旧默认口。 */
+    private boolean urlPortImplied;
 
     /** 规范化地址：补 http 前缀；裸 IPv6 自动加 [] 与默认端口；去尾部斜杠。 */
     private String normalizeUrl(String input) {
         String url = input.trim();
+        urlPortImplied = false;
         if (TextUtils.isEmpty(url)) return null;
         if (url.startsWith("http://") || url.startsWith("https://")) {
             // 已是完整 URL
         } else if (url.contains(":")) {
             // 可能是裸 IPv6（如 2409:8a20:..:9022 或 2409:..:9022:8788）
-            int port = 8788;
+            int port = DEFAULT_PORT;
+            boolean implied = true;
             String host = url;
             int lastColon = url.lastIndexOf(':');
             String tail = url.substring(lastColon + 1);
@@ -1631,9 +1665,11 @@ public class MainActivity extends Activity {
                 String candidate = url.substring(0, lastColon);
                 if (isIpLiteral(candidate)) {
                     host = candidate;
-                    try { port = Integer.parseInt(tail); } catch (NumberFormatException ignored) { }
+                    try { port = Integer.parseInt(tail); implied = false; }
+                    catch (NumberFormatException ignored) { }
                 }
             }
+            urlPortImplied = implied;
             if (isIpLiteral(host)) {
                 if (host.contains("[")) {
                     host = host.replace("[", "").replace("]", "");
@@ -1645,6 +1681,15 @@ public class MainActivity extends Activity {
         } else {
             // 纯 IPv4 或主机名
             url = "http://" + url;
+            String afterScheme = url.substring("http://".length());
+            int slash = afterScheme.indexOf('/');
+            String hostPart = slash > 0 ? afterScheme.substring(0, slash) : afterScheme;
+            if (hostPart.lastIndexOf(':') < 0) {
+                // 没带端口：补默认口，并允许探测时再试旧默认口
+                url = "http://" + hostPart + ":" + DEFAULT_PORT
+                        + (slash > 0 ? afterScheme.substring(slash) : "");
+                urlPortImplied = true;
+            }
         }
         while (url.endsWith("/")) {
             url = url.substring(0, url.length() - 1);
@@ -3919,7 +3964,7 @@ public class MainActivity extends Activity {
                         socket.receive(reply);
                         String json = new String(reply.getData(), 0, reply.getLength(), StandardCharsets.UTF_8);
                         if (!json.contains("PocketDesk")) continue;
-                        int port = 8788;
+                        int port = DEFAULT_PORT;
                         Matcher m = portPattern.matcher(json);
                         if (m.find()) {
                             try { port = Integer.parseInt(m.group(1)); } catch (NumberFormatException ignored) { }

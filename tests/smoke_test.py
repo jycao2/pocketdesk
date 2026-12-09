@@ -14,7 +14,7 @@ import urllib.request
 from pathlib import Path
 
 SECRET = Path.home() / ".pocketdesk" / "secret.json"
-PORT = 8788
+PORT = 18788
 
 
 def req(path: str, method: str = "GET", data: dict | None = None,
@@ -66,7 +66,7 @@ def ws_roundtrip(port: int, token: str) -> dict:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--port", type=int, default=8788)
+    ap.add_argument("--port", type=int, default=18788)
     args = ap.parse_args()
     global PORT
     PORT = args.port

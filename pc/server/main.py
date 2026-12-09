@@ -1359,7 +1359,7 @@ def console_loop(server: AppServer) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="PocketDesk 掌中桌面 · PC 端服务")
-    parser.add_argument("--port", type=int, default=8788)
+    parser.add_argument("--port", type=int, default=18788)
     parser.add_argument("--host", default="::",
                         help="监听地址，默认 :: 双栈（IPv4+IPv6）")
     parser.add_argument("--dry-run", action="store_true", help="只打印指令，不真正控制电脑")

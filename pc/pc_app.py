@@ -43,8 +43,10 @@ ABOUT_TEXT = (
     + "支持局域网与公网双模式：局域网与电脑连同一 Wi-Fi 自动发现；"
     "公网经 IPv6 点对点直连，手机用流量即可访问家中电脑。<br>"
     "配对码鉴权，通信全程不经过任何外部服务器。")
+DEFAULT_PORT = 18788   # 冷门、且不在 Windows 动态端口段（49152+），撞车概率更低；
+                      # 8788 是 1.0.46 及更早的默认口，手机端仍作兼容兜底
 DEFAULT_CONFIG = {
-    "port": 8788, "autostart": False, "discovery": True,
+    "port": DEFAULT_PORT, "port_auto": True, "autostart": False, "discovery": True,
     "quality": 72, "max_scale": 0.75,
     "save_dir": str(Path.home() / "Downloads" / "PocketDesk"),
     "conn_mode": "lan",  # lan = 局域网（默认） / wan = 公网 IPv6
@@ -97,9 +99,15 @@ def _refresh_icon(color: str = "#6fdcff", size_px: int = 96) -> QIcon:
 def load_config() -> dict:
     cfg = dict(DEFAULT_CONFIG)
     try:
-        cfg.update(json.loads(CONFIG_PATH.read_text(encoding="utf-8")))
+        raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
     except Exception:
-        pass
+        return cfg
+    if isinstance(raw, dict):
+        cfg.update(raw)
+        # 老配置里没有 port_auto：那个端口是用户当年自己定的（可能还做过端口映射），
+        # 不能按「自动」处理，否则升级后悄悄换了口，公网访问就断了。
+        if "port_auto" not in raw:
+            cfg["port_auto"] = False
     return cfg
 
 
@@ -199,7 +207,7 @@ class Api:
         return "self" if b"<title>PocketDesk" in data else "other"
 
     @classmethod
-    def free_port(cls, start: int = 8788, tries: int = 40) -> int:
+    def free_port(cls, start: int = DEFAULT_PORT, tries: int = 40) -> int:
         """从 start 起找一个可监听的端口；全都占用时回落到 start。"""
         first = max(1024, min(65535, int(start)))
         for port in range(first, min(65535, first + tries) + 1):
@@ -225,7 +233,7 @@ class Api:
         if not 1024 <= port <= 65535:
             return {"ok": False, "message": "端口范围 1024-65535，请重新填写"}
         active = int(self.server.server_address[1]) if self.server else 0
-        self.save_config(port=port)
+        self.save_config(port=port, port_auto=False)   # 用户亲手指定，以后不再自动改口
         if port == active:
             return {"ok": True, "message": f"当前正在使用 {port} 端口"}
         if self.port_busy(port):
@@ -234,13 +242,15 @@ class Api:
         tail = "，重启服务后生效" if self.server else ""
         return {"ok": True, "message": f"已保存，端口 {port} 可用{tail}"}
 
-    def start(self, port: int = 8788, wait: float = 1.6) -> dict:
+    def start(self, port: int = DEFAULT_PORT, wait: float = 1.6,
+              auto: bool = False) -> dict:
         if self.server:
             return {"ok": True}
         try:
             port = int(port)
         except (TypeError, ValueError):
             return {"ok": False, "message": "端口必须是数字"}
+        moved_from = 0
         if self.port_busy(port):
             # 自动升级/旧版退出时，监听口从「还在 listen」到真正释放有几十~几百毫秒的
             # 延迟；一探测到占用就报错，升级后的第一次启动会莫名弹「端口被占用」。
@@ -248,6 +258,13 @@ class Api:
             deadline = time.time() + max(0.0, float(wait))
             while self.port_busy(port) and time.time() < deadline:
                 time.sleep(0.2)
+        if self.port_busy(port) and auto and self.port_owner(port) != "self":
+            # 没被用户指定过的端口（port_auto），被别的程序占了就直接让开，
+            # 换一个空的接着起来——比弹「端口被占用」让用户自己折腾好得多。
+            alt = self.free_port(port + 1)
+            if alt != port and not self.port_busy(alt):
+                moved_from, port = port, alt
+                srv.log(f"端口 {moved_from} 已被占用，自动改用 {port}")
         if self.port_busy(port):
             alt = self.free_port(port + 1)
             return {"ok": False, "port": port, "alt": alt, "message": (
@@ -283,7 +300,10 @@ class Api:
             self.discovery.start()
         threading.Thread(target=server.serve_forever, daemon=True).start()
         srv.log(f"服务已启动，端口 {port}；手机 App 可自动发现本机")
-        return {"ok": True}
+        out = {"ok": True, "port": port}
+        if moved_from:
+            out["moved_from"] = moved_from
+        return out
 
     def stop(self) -> dict:
         if not self.server:
@@ -354,7 +374,7 @@ class Api:
     def run_diag(self) -> list[dict]:
         """逐项检测公网 IPv6 链路，返回 [{name, ok(None=提示), note}]；在线程中调用。"""
         out: list[dict] = []
-        port = int(self.config.get("port", 8788))
+        port = int(self.config.get("port", DEFAULT_PORT))
 
         # 1. 服务监听
         if self.server is None:
@@ -2527,8 +2547,8 @@ class MainWindow(QMainWindow):
         cl.setSpacing(0)
         cl.addWidget(self.label("服务设置", "cardTitle"))
 
-        _, h = self._setting_row(cl, "监听端口", "默认 8788，改完点「启动服务」生效；被占用时换一个即可")
-        self.port_edit = QLineEdit("8788")
+        _, h = self._setting_row(cl, "监听端口", "默认 18788，改完点「启动服务」生效；被占用时换一个即可")
+        self.port_edit = QLineEdit(str(DEFAULT_PORT))
         self.port_edit.setFixedWidth(110)
         self.port_edit.setValidator(QIntValidator(1024, 65535, self))
         self.port_edit.setToolTip("端口范围 1024-65535；改完点「启动服务」生效")
@@ -2709,8 +2729,10 @@ class MainWindow(QMainWindow):
             try:
                 port = int(self.port_edit.text())
             except ValueError:
-                port = 8788
-            result = self.api.start(port)
+                port = DEFAULT_PORT
+            result = self.api.start(port, auto=bool(self.api.config.get("port_auto")))
+            if result.get("ok") and result.get("moved_from"):
+                Toast(self, f"端口 {result['moved_from']} 被占用，已自动改用 {result['port']}").popup()
             if not result.get("ok"):
                 msg = str(result.get("message") or "启动失败")
                 self.log_view.appendPlainText(f"[界面] 启动失败: {msg}")
@@ -2779,7 +2801,7 @@ class MainWindow(QMainWindow):
         try:
             port = int(text)
         except ValueError:
-            port = int(self.api.config.get("port", 8788))
+            port = int(self.api.config.get("port", DEFAULT_PORT))
             self.port_edit.setText(str(port))
             return
         result = self.api.set_port(port)
@@ -3565,7 +3587,11 @@ def main() -> None:
     win.show()
     if "--autostart" in sys.argv or api.config["autostart"]:
         # 升级重启时旧进程刚交还端口，等得久一点（8 秒）再判定「被占用」
-        result = api.start(int(api.config["port"]), wait=8.0 if after_update else 1.6)
+        result = api.start(int(api.config["port"]), wait=8.0 if after_update else 1.6,
+                           auto=bool(api.config.get("port_auto")))
+        if result.get("ok") and result.get("moved_from"):
+            # 端口是自动选的，被占就悄悄让开，说明一句免得用户看到端口变了发懵
+            Toast(win, f"端口 {result['moved_from']} 被占用，已自动改用 {result['port']}").popup()
         if not result.get("ok"):
             srv.log("自动启动失败: " + str(result.get("message")))
             # 自动启动也会失败（典型是上次没退干净、端口被占），同样给出一键引导
