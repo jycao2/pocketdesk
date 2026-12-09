@@ -129,6 +129,10 @@ def _md_to_plain(md: str) -> str:
         s = line.rstrip()
         if re.match(r"^\s*(?:\*\*完整对比\*\*|Full Changelog)", s):
             continue                     # 版本对比链接不进弹窗
+        if re.match(r"^\s*#{1,6}\s*安装包说明\s*$", s):
+            continue                     # Release 专有的安装包表格，弹窗不展示
+        if s.strip().startswith("|"):
+            continue                     # Markdown 表格行（含分隔行）不进弹窗
         if re.match(r"^\s*[-*_]{3,}\s*$", s):
             out.append("")               # 分隔线转空行
             continue

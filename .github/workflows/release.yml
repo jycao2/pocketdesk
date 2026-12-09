@@ -279,9 +279,11 @@ jobs:
         run: |
           v=$(tr -d '[:space:]' < VERSION)
           # 截取 CHANGELOG 中「## v<当前版本>」到下一个「## 」之间的内容，去掉开头空行
+          # 段落内的 --- 分隔线一并丢弃（CHANGELOG 约定段落内不用分隔线），避免和下面表格前的分隔线重复
           awk -v p="^## v${v}([^0-9.]|$)" '
             $0 ~ p { f=1; next }
             f && /^## / { exit }
+            f && /^[[:space:]]*---[[:space:]]*$/ { next }
             f { print }
           ' CHANGELOG.md | sed -e '/./,$!d' > release-notes.md
 
@@ -289,6 +291,15 @@ jobs:
             echo "::error::CHANGELOG.md 中 v${v} 段落为空"
             exit 1
           fi
+
+          # 追加安装包说明表格（模板在 pc/release_packages.md，替换 {{VERSION}}）
+          if [ -f pc/release_packages.md ]; then
+            printf '\n---\n\n' >> release-notes.md
+            sed "s/{{VERSION}}/${v}/g" pc/release_packages.md >> release-notes.md
+          else
+            echo "::warning::未找到 pc/release_packages.md，Release 正文将不含安装包表格"
+          fi
+
           prev=$(gh release list --limit 5 --json tagName --jq '.[].tagName' 2>/dev/null | grep -v "^${GITHUB_REF_NAME}$" | head -1 || true)
           if [ -n "$prev" ]; then
             printf '\n---\n\n**完整对比**：[%s...%s](https://github.com/jycao2/pocketdesk/compare/%s...%s)\n' \
