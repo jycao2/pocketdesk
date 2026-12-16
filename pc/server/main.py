@@ -749,7 +749,10 @@ class Controller:
         """关机 / 休眠：执行后手机端连接会断开，仅由手机端二次确认后触发。"""
         try:
             log(f"执行{label}：{' '.join(cmd)}")
-            subprocess.Popen(cmd, shell=False)
+            # shutdown / rundll32 都是控制台程序，隐藏它们的控制台窗口，
+            # 否则手机端点「关机 / 休眠」会先闪一下黑框
+            subprocess.Popen(cmd, shell=False, stdin=subprocess.DEVNULL,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except Exception as exc:  # noqa: BLE001
             log(f"{label}失败:", exc)
 

@@ -460,9 +460,13 @@ class Api:
             return None
         try:
             def query(name: str) -> str:
+                # netsh 是控制台程序：必须 CREATE_NO_WINDOW，否则每次调用都会
+                # 弹一下黑色控制台窗口（公网模式诊断每 30 秒跑一轮，用户看到的
+                # 就是屏幕上一闪而逝的黑框）
                 r = subprocess.run(
                     ["netsh", "advfirewall", "firewall", "show", "rule", f"name={name}"],
-                    capture_output=True, timeout=10)
+                    capture_output=True, timeout=10, stdin=subprocess.DEVNULL,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
                 return r.stdout.decode("gbk", "ignore")
 
             allow_txt = query("PocketDesk TCP")
