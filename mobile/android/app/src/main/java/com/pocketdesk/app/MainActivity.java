@@ -32,6 +32,7 @@ import android.util.Base64;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
+import android.view.inputmethod.InputMethodManager;
 import android.webkit.DownloadListener;
 import android.webkit.ConsoleMessage;
 import android.webkit.JavascriptInterface;
@@ -790,6 +791,24 @@ public class MainActivity extends Activity {
                 } else {
                     setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
                 }
+            });
+        }
+
+        /** 全屏输入条：显式弹/收软键盘（沉浸式下部分机型点输入框不弹键盘）。 */
+        @JavascriptInterface
+        public void keyboard(final boolean show) {
+            main.post(() -> {
+                try {
+                    InputMethodManager imm = (InputMethodManager)
+                            getSystemService(Context.INPUT_METHOD_SERVICE);
+                    if (imm == null) return;
+                    if (show) {
+                        webView.requestFocus();
+                        imm.showSoftInput(webView, InputMethodManager.SHOW_IMPLICIT);
+                    } else {
+                        imm.hideSoftInputFromWindow(webView.getWindowToken(), 0);
+                    }
+                } catch (Throwable ignore) { }
             });
         }
 

@@ -206,20 +206,24 @@ section.active{display:block}
 
 /* 远程屏幕全屏（横向） */
 #screenBox.fs{position:fixed;left:0;top:0;width:100vw;height:100vh;max-width:100vw;
-  border:0;border-radius:0;background:#000;z-index:50;display:flex;align-items:center;justify-content:center}
+  border:0;border-radius:0;background:#000;z-index:50;display:flex;align-items:center;justify-content:center;
+  touch-action:auto;overscroll-behavior:none}
+/* 画面本身仍然只走自定义手势；容器放开 touch-action，输入框/快捷条才能正常滚动与编辑 */
 /* 完整显示电脑屏幕（含任务栏）：contain 保留全画面，比例不同时留黑边，不再裁切 */
 #screenBox.fs #screenImg{width:100vw;height:100vh;object-fit:contain}
 #screenBox.fs #screenEmpty{padding:24px;color:#8b9ab8}
 /* 全屏 HUD：右上角悬浮；收起时显示实时帧率，点开展开工具条，4 秒无操作自动收起 */
-.fs-hud{display:none;position:absolute;top:calc(env(safe-area-inset-top) + 10px);right:10px;z-index:3;
+.fs-hud{display:none;position:absolute;top:calc(env(safe-area-inset-top) + 10px);right:10px;z-index:5;
   flex-direction:column;align-items:flex-end;gap:8px}
 #screenBox.fs .fs-hud{display:flex}
-.fs-hud .btn{min-height:36px;padding:8px 13px;font-size:11px}
+.fs-hud .btn{min-height:36px;padding:8px 13px;font-size:11px;white-space:nowrap}
 #fsFps{min-width:64px;background:rgba(10,15,28,.85);border:1px solid var(--line);color:var(--accent);
   font-variant-numeric:tabular-nums;box-shadow:0 8px 26px rgba(0,0,0,.45)}
-.fs-bar{display:none;gap:8px;align-items:center;background:rgba(10,15,28,.88);
+/* 竖屏时按钮自动换行，避免工具条超出屏幕 */
+.fs-bar{display:none;gap:8px;align-items:center;justify-content:flex-end;flex-wrap:wrap;
+  max-width:calc(100vw - 20px);background:rgba(10,15,28,.88);
   border:1px solid var(--line);border-radius:14px;padding:8px 10px;backdrop-filter:blur(10px);
-  box-shadow:0 12px 40px rgba(0,0,0,.5);white-space:nowrap}
+  box-shadow:0 12px 40px rgba(0,0,0,.5)}
 .fs-hud.open .fs-bar{display:flex}
 .fs-hud.open #fsFps{display:none}
 .fs-bar .btn.act{background:linear-gradient(135deg,rgba(77,212,255,.22),rgba(124,108,255,.2));border-color:#3b6a95}
@@ -227,6 +231,34 @@ section.active{display:block}
   background:rgba(10,15,28,.85);border:1px solid var(--line);border-radius:10px;
   padding:5px 9px;font-size:11px;color:var(--accent);font-variant-numeric:tabular-nums;z-index:2}
 #zoomBadge.show{display:block}
+
+/* 全屏快捷操作条：默认隐藏，点 HUD「快捷」唤出，底部横向排列 */
+.fs-quick{display:none;position:absolute;left:10px;right:10px;
+  bottom:calc(env(safe-area-inset-bottom) + 10px);z-index:4;gap:8px;align-items:center;
+  background:rgba(10,15,28,.9);border:1px solid var(--line);border-radius:14px;padding:8px 10px;
+  backdrop-filter:blur(10px);box-shadow:0 12px 40px rgba(0,0,0,.5);
+  overflow-x:auto;overflow-y:hidden;-webkit-overflow-scrolling:touch}
+#screenBox.fs .fs-quick.open{display:flex}
+.fs-quick .btn{flex:0 0 auto;min-height:38px;padding:8px 12px;font-size:11.5px;
+  display:flex;align-items:center;gap:5px}
+.fs-quick .btn svg{width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.7;
+  stroke-linecap:round;stroke-linejoin:round}
+
+/* 全屏文本输入条：顶部悬浮，避免横屏键盘遮住；打开时隐藏 HUD/缩放标签 */
+.fs-type{display:none;position:absolute;left:10px;right:10px;top:calc(env(safe-area-inset-top) + 10px);
+  z-index:6;align-items:flex-end;gap:8px;background:rgba(10,15,28,.94);border:1px solid var(--line);
+  border-radius:14px;padding:8px;backdrop-filter:blur(10px);box-shadow:0 12px 40px rgba(0,0,0,.5)}
+#screenBox.fs.type-open .fs-type{display:flex}
+#screenBox.fs.type-open .fs-hud{display:none}
+#screenBox.fs.type-open #zoomBadge{display:none}
+/* 输入框必须能拿到原生触摸/选区 */
+.fs-type textarea{flex:1;min-width:0;height:40px;max-height:96px;resize:none;padding:9px 10px;
+  border-radius:10px;background:#0d1425;border:1px solid var(--line);color:#eaf1ff;
+  font-size:16px;line-height:1.35;outline:none;-webkit-user-select:text;user-select:text;
+  touch-action:auto;-webkit-text-fill-color:#eaf1ff}
+.fs-type textarea::placeholder{color:#5b6c8f;-webkit-text-fill-color:#5b6c8f}
+.fs-type textarea:focus{border-color:var(--accent)}
+.fs-type .btn{flex:0 0 auto;min-height:40px;padding:8px 12px;font-size:12px}
 
 /* 文件传输 */
 .upload-zone{display:block;border:1.5px dashed #2f4066;border-radius:18px;padding:30px 18px;
@@ -275,8 +307,8 @@ section.active{display:block}
 .overlay{position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(5,9,18,.94);z-index:20;
   display:flex;align-items:center;justify-content:center;padding:22px;backdrop-filter:blur(8px)}
 .overlay.hidden{display:none}
-#shotOverlay{z-index:40}
-#updOverlay{z-index:50}
+#shotOverlay{z-index:60}
+#updOverlay{z-index:60}
 .panel h2{font-size:17px;margin:0 0 6px}
 .panel .upd-sub{font-size:12px;color:var(--muted);margin:0 0 12px}
 #updLog{max-height:170px;overflow:auto;text-align:left;font-size:12px;line-height:1.6;
@@ -304,7 +336,7 @@ section.active{display:block}
 #pairErr{color:var(--bad);font-size:12px;min-height:18px;margin-top:9px}
 .toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%) translateY(20px);opacity:0;
   background:#233154;border:1px solid var(--line);padding:10px 16px;border-radius:12px;font-size:12px;
-  z-index:30;pointer-events:none;transition:.25s;max-width:86%;text-align:center}
+  z-index:70;pointer-events:none;transition:.25s;max-width:86%;text-align:center}
 .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
 svg.hide{display:none}
 </style>
@@ -471,11 +503,21 @@ svg.hide{display:none}
               <button class="btn" id="fsReset">复位</button>
               <button class="btn" id="fsRes">1080p</button>
               <button class="btn" id="fsRefresh">刷新</button>
+              <button class="btn" id="fsQuick">快捷</button>
+              <button class="btn" id="fsType">输入</button>
             </div>
+          </div>
+          <!-- 快捷操作条 / 文本输入条：默认隐藏，需要时从 HUD 唤出 -->
+          <div class="fs-quick" id="fsQuickBar"></div>
+          <div class="fs-type" id="fsTypeBar">
+            <textarea id="fsText" rows="1" placeholder="输入文字发送到电脑（支持中文/emoji）"></textarea>
+            <button class="btn primary" id="fsSend">发送</button>
+            <button class="btn" id="fsSendEnter">回车</button>
+            <button class="btn" id="fsTypeClose">收起</button>
           </div>
         </div>
         <div class="screen-meta"><span id="screenSize">—</span><span id="screenTime">—</span></div>
-        <div class="screen-hint"><svg><use href="#i-tap"/></svg><span>轻点画面进入全屏（自动实时刷新）· 全屏内：轻点=移动/单击 · 双击=打开 · 双指缩放 · 右上角帧率点开可旋转横竖屏</span></div>
+        <div class="screen-hint"><svg><use href="#i-tap"/></svg><span>轻点画面进入全屏（自动实时刷新）· 全屏内：单击=定位并左键点击 · 长按拖动 · 双指缩放 · 放大后单指拖动平移 · 右上角帧率点开可用快捷操作与文字输入</span></div>
       </div>
     </section>
   </main>
@@ -1243,9 +1285,11 @@ svg.hide{display:none}
     }
   });
 
-  /* 缩放与平移：以图片中心为 transform 原点，坐标映射仍按视觉矩形换算 */
-  var zPointers=new Map(), pinch=null, pan=null, suppressClick=false;
-  var lastTap=0, lastX=0, lastY=0;
+  /* 缩放/平移/点击：pointer 事件统一处理，避免 click 与手势互相抢。
+     全屏内：单击=定位+左键点击；长按=左键按下拖动；单指拖动仅在放大后平移；
+     双指捏合缩放。缩略图内：轻点=进入全屏。 */
+  var zPointers=new Map(), pinch=null, pan=null;
+  var fsTap=null, fsHoldTimer=null, fsHolding=false;
   function applyZoom(){
     var z=state.zoom;
     img.style.transform='translate('+z.x.toFixed(1)+'px,'+z.y.toFixed(1)+'px) scale('+z.scale.toFixed(3)+')';
@@ -1280,8 +1324,30 @@ svg.hide{display:none}
     return a.length<2 ? {x:a[0].x,y:a[0].y}
       : {x:(a[0].x+a[1].x)/2,y:(a[0].y+a[1].y)/2};
   }
-  function suppressTap(){ suppressClick=true; clearTimeout(suppressTap._t);
-    suppressTap._t=setTimeout(function(){suppressClick=false},400); }
+  /* 视觉坐标 → 电脑画面 0~1 归一化坐标；全屏按 object-fit:contain 扣掉黑边。
+     服务端 move_abs 要的是比例，不是像素。点在黑边上返回 null。 */
+  function fsNorm(clientX,clientY){
+    var r=img.getBoundingClientRect();
+    if(!state.fs){
+      return {x:(clientX-r.left)/r.width, y:(clientY-r.top)/r.height};
+    }
+    var natW=img.naturalWidth||1, natH=img.naturalHeight||1;
+    var s=Math.min(r.width/natW, r.height/natH);
+    var dispW=natW*s, dispH=natH*s;
+    var px=clientX-r.left-(r.width-dispW)/2;
+    var py=clientY-r.top-(r.height-dispH)/2;
+    if(px<0||px>dispW||py<0||py>dispH) return null;
+    return {x:px/dispW, y:py/dispH};
+  }
+  function fsMoveAt(clientX,clientY){
+    var p=fsNorm(clientX,clientY);
+    if(!p || p.x<0 || p.x>1 || p.y<0 || p.y>1) return false;
+    send({t:'move_abs',x:p.x,y:p.y});
+    return true;
+  }
+  function clearHold(){
+    if(fsHoldTimer){ clearTimeout(fsHoldTimer); fsHoldTimer=null; }
+  }
   img.addEventListener('pointerdown',function(e){
     if(img.style.display!=='block') return;
     e.preventDefault();
@@ -1289,11 +1355,25 @@ svg.hide{display:none}
     zPointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
     if(zPointers.size===1){
       pan={x0:e.clientX,y0:e.clientY,tx:state.zoom.x,ty:state.zoom.y,moved:false}; pinch=null;
+      fsTap={id:e.pointerId,x:e.clientX,y:e.clientY,t:Date.now(),moved:false};
+      clearHold(); fsHolding=false;
+      if(state.fs){
+        /* 长按：先按下左键，后续移动改定位，松手抬起——用于拖窗口/选文本 */
+        var pid=e.pointerId, hx=e.clientX, hy=e.clientY;
+        fsHoldTimer=setTimeout(function(){
+          fsHoldTimer=null;
+          if(!fsTap || fsTap.id!==pid || zPointers.size!==1) return;
+          if((pan && pan.moved) || !fsMoveAt(hx,hy)) return;
+          fsHolding=true; fsTap.moved=true;
+          send({t:'down',button:'left'}); vibrate(18);
+        },460);
+      }
     }else if(zPointers.size===2){
+      clearHold(); fsTap=null;
+      if(fsHolding){ send({t:'up',button:'left'}); fsHolding=false; }
       pan=null;
       pinch={d:Math.max(1,pinchDist()),s:state.zoom.scale,mid:pinchMid(),
              c:imgCenter(),x:state.zoom.x,y:state.zoom.y};
-      suppressTap();
     }
   });
   img.addEventListener('pointermove',function(e){
@@ -1301,8 +1381,13 @@ svg.hide{display:none}
     e.preventDefault();
     p.x=e.clientX; p.y=e.clientY;
     if(zPointers.size===1 && pan){
-      if(Math.abs(e.clientX-pan.x0)+Math.abs(e.clientY-pan.y0)>3) pan.moved=true;
-      if(state.zoom.scale>1.001){
+      if(Math.abs(e.clientX-pan.x0)+Math.abs(e.clientY-pan.y0)>8){
+        pan.moved=true;
+        if(!fsHolding){ clearHold(); if(fsTap) fsTap.moved=true; }
+      }
+      if(fsHolding){
+        fsMoveAt(e.clientX,e.clientY);
+      }else if(state.zoom.scale>1.001){
         state.zoom.x=pan.tx+(e.clientX-pan.x0);
         state.zoom.y=pan.ty+(e.clientY-pan.y0);
         clampPan(); applyZoom();
@@ -1313,55 +1398,36 @@ svg.hide{display:none}
       state.zoom.scale=ns;
       state.zoom.x=(m.x-pinch.c.x)-((pinch.mid.x-pinch.c.x)-pinch.x)*ratio;
       state.zoom.y=(m.y-pinch.c.y)-((pinch.mid.y-pinch.c.y)-pinch.y)*ratio;
-      clampPan(); applyZoom(); suppressTap();
+      clampPan(); applyZoom();
     }
   });
   function endZoomPointer(e){
     if(!zPointers.has(e.pointerId)) return;
-    var wasGesture=!!pinch || !!(pan&&pan.moved);
+    var canceled=(e.type==='pointercancel');
+    var tap=(fsTap && fsTap.id===e.pointerId) ? fsTap : null;
+    var wasGesture=!!pinch || !!(pan&&pan.moved) || fsHolding;
+    if(tap) fsTap=null;
+    clearHold();
+    if(fsHolding){ send({t:'up',button:'left'}); fsHolding=false; }
     zPointers.delete(e.pointerId);
     if(zPointers.size<2) pinch=null;
     if(zPointers.size===1){
       var q=pointerValues()[0];
       pan={x0:q.x,y0:q.y,tx:state.zoom.x,ty:state.zoom.y,moved:false};
     }else{ pan=null; }
-    if(wasGesture) suppressTap();
+    if(canceled || !tap || tap.moved || wasGesture) return;
+    if(Date.now()-tap.t>=460) return;
+    if(!state.fs){
+      /* 缩略图：轻点画面直接进入横向全屏 */
+      enterFull(); return;
+    }
+    if(fsMoveAt(e.clientX,e.clientY)){
+      send({t:'click',button:'left'}); vibrate(10);
+    }
   }
   img.addEventListener('pointerup',endZoomPointer);
   img.addEventListener('pointercancel',endZoomPointer);
-  img.addEventListener('click',function(e){
-    if(suppressClick) return;
-    /* 缩略图状态：轻点画面直接进入横向全屏 */
-    if(!state.fs){
-      if(img.style.display==='block') enterFull();
-      return;
-    }
-    var r=img.getBoundingClientRect();
-    var nx, ny;
-    if(state.fs){
-      /* 全屏 object-fit:contain：完整显示电脑屏幕，换算两侧/上下留白偏移 */
-      var natW=img.naturalWidth||1, natH=img.naturalHeight||1;
-      var s=Math.min(r.width/natW, r.height/natH);
-      var dispW=natW*s, dispH=natH*s;
-      var padX=(r.width-dispW)/2, padY=(r.height-dispH)/2;
-      var px=e.clientX-r.left-padX, py=e.clientY-r.top-padY;
-      if(px<0||px>dispW||py<0||py>dispH) return;  // 点在黑边上不发送坐标
-      /* 归一化到 0~1：服务端 move_abs 期望比例，不是像素。
-         曾误写 px/s（原始像素值），被 nx>1 判断全部过滤导致全屏点击失效。 */
-      nx=px/dispW; ny=py/dispH;
-    }else{
-      nx=(e.clientX-r.left)/r.width;
-      ny=(e.clientY-r.top)/r.height;
-    }
-    if(nx<0||nx>1||ny<0||ny>1) return;
-    var now=Date.now();
-    if(now-lastTap<340 && Math.abs(e.clientX-lastX)<28 && Math.abs(e.clientY-lastY)<28){
-      send({t:'click',button:'left'}); lastTap=0;
-    }else{
-      send({t:'move_abs',x:nx,y:ny});
-    }
-    lastTap=now; lastX=e.clientX; lastY=e.clientY; vibrate();
-  });
+  img.addEventListener('contextmenu',function(e){ e.preventDefault(); });
 
   /* 全屏：点击缩略图进入横向全屏，通知原生隐藏状态栏/导航栏并锁横屏 */
   function nativeFull(on){
@@ -1387,11 +1453,15 @@ svg.hide{display:none}
   }
   window.addEventListener('resize',function(){
     if(!state.fs) return;
-    sizeFullscreen(); applyZoom();
+    /* 软键盘弹出时保持画面尺寸不变（输入条在顶部，不会被键盘挡住） */
+    if(box.classList.contains('type-open')) return;
+    sizeFullscreen(); clampPan(); applyZoom();
   });
   window.addEventListener('orientationchange',function(){
     if(!state.fs) return;
-    setTimeout(function(){ sizeFullscreen(); applyZoom(); hudOpen(false); },300);
+    setTimeout(function(){
+      sizeFullscreen(); clampPan(); applyZoom(); hudOpen(false); fsQuickOpen(false);
+    },300);
   });
   function enterFull(){
     state.fs=true; state.rot='landscape';
@@ -1399,7 +1469,7 @@ svg.hide{display:none}
     document.body.appendChild(box);
     box.classList.add('fs'); box.classList.remove('tappable');
     sizeFullscreen();
-    hudOpen(false);
+    hudOpen(false); fsTypeOpen(false); fsQuickOpen(false);
     $('#fsFps').textContent='— fps';
     nativeFull(true); lockOrient('landscape'); applyZoom();
     startStream();
@@ -1410,6 +1480,9 @@ svg.hide{display:none}
     // 清掉全屏时写入的像素尺寸，恢复缩略图布局
     box.style.width=''; box.style.height='';
     img.style.width=''; img.style.height='';
+    fsTypeOpen(false); fsQuickOpen(false); hudOpen(false);
+    clearHold(); fsTap=null;
+    if(fsHolding){ send({t:'up',button:'left'}); fsHolding=false; }
     // 放回原位置
     if(box.parentNode!==fsHome) fsHome.insertBefore(box, fsNext);
     nativeFull(false);
@@ -1428,12 +1501,91 @@ svg.hide{display:none}
   }
   $('#fsFps').addEventListener('click',function(){ hudOpen(true); vibrate(); });
   $('#fsExit').addEventListener('click',exitFull);
+
+  /* 全屏快捷操作条：默认隐藏，点 HUD「快捷」唤出；只放安全操作 */
+  var FS_QUICK=[
+    ['taskview','任务视图','#i-grid'],
+    ['alt_tab','切换窗口','#i-windows'],
+    ['desktop','显示桌面','#i-desktop'],
+    ['taskmgr','任务管理器','#i-task'],
+    ['search','搜索','#i-search'],
+    ['screenshot','截屏','#i-shot']
+  ];
+  var fsQuickTimer=null;
+  function fsQuickOpen(open){
+    var bar=$('#fsQuickBar');
+    bar.classList.toggle('open',!!open);
+    if(fsQuickTimer){ clearTimeout(fsQuickTimer); fsQuickTimer=null; }
+    if(open) fsQuickTimer=setTimeout(function(){ bar.classList.remove('open'); },6000);
+  }
+  (function renderFsQuick(){
+    var bar=$('#fsQuickBar');
+    FS_QUICK.forEach(function(d){
+      var b=document.createElement('button');
+      b.className='btn';
+      b.innerHTML='<svg><use href="'+d[2]+'"/></svg><span>'+d[1]+'</span>';
+      b.addEventListener('click',function(){
+        if(d[0]==='screenshot'){ takeScreenshot(); }
+        else if(send({t:'action',name:d[0]})){ vibrate(12); }
+        fsQuickOpen(true);
+      });
+      bar.appendChild(b);
+    });
+    var close=document.createElement('button');
+    close.className='btn'; close.textContent='收起';
+    close.addEventListener('click',function(){ fsQuickOpen(false); });
+    bar.appendChild(close);
+  })();
+  $('#fsQuick').addEventListener('click',function(){
+    fsQuickOpen(!$('#fsQuickBar').classList.contains('open')); vibrate();
+  });
+
+  /* 全屏文字输入条：顶部悬浮避开横屏软键盘；文本走 Unicode 指令，支持中文/emoji */
+  function nativeKeyboard(on){
+    try{ if(window.PocketDeskNative && PocketDeskNative.keyboard) PocketDeskNative.keyboard(on); }catch(e){}
+  }
+  function fsTypeOpen(open){
+    if(open && !state.fs) return;
+    if(open) fsQuickOpen(false);
+    box.classList.toggle('type-open',!!open);
+    if(open){
+      hudOpen(false);
+      setTimeout(function(){
+        var el=$('#fsText');
+        try{ el.focus(); }catch(e){}
+        nativeKeyboard(true);   // 沉浸式下部分机型不自动弹键盘，由原生壳兜底
+      },60);
+    }else{
+      try{ $('#fsText').blur(); }catch(e){}
+      nativeKeyboard(false);
+      /* 收起后恢复键盘弹出期间跳过的尺寸重算 */
+      setTimeout(function(){ sizeFullscreen(); clampPan(); applyZoom(); },120);
+    }
+  }
+  function fsSend(enter){
+    var el=$('#fsText'), v=el.value;
+    if(!v){ toast('请先输入文字'); return; }
+    if(!needConn()) return;
+    send({t:'text',s:v});
+    if(enter) send({t:'key',keys:['ENTER']});
+    el.value=''; el.style.height='40px';
+    vibrate(14); try{ el.focus(); }catch(e){}
+  }
+  $('#fsText').addEventListener('input',function(){
+    this.style.height='40px';
+    this.style.height=Math.min(96,Math.max(40,this.scrollHeight))+'px';
+  });
+  $('#fsType').addEventListener('click',function(){ fsTypeOpen(true); vibrate(); });
+  $('#fsTypeClose').addEventListener('click',function(){ fsTypeOpen(false); });
+  $('#fsSend').addEventListener('click',function(){ fsSend(false); });
+  $('#fsSendEnter').addEventListener('click',function(){ fsSend(true); });
+
   $('#fsRotate').addEventListener('click',function(){
     state.rot = state.rot==='landscape' ? 'portrait' : 'landscape';
     lockOrient(state.rot);
     toast(state.rot==='landscape'?'已横屏显示':'已竖屏显示'); vibrate();
     // 旋转动画结束后重新量视口，避免 HUD/画面沿用旧尺寸错位
-    setTimeout(function(){ sizeFullscreen(); applyZoom(); },350);
+    setTimeout(function(){ sizeFullscreen(); clampPan(); applyZoom(); },350);
     hudOpen(true);
   });
   $('#fsReset').addEventListener('click',function(){ resetZoom(); hudOpen(true); });
@@ -1449,7 +1601,14 @@ svg.hide{display:none}
     refreshScreen(); hudOpen(true);
   });
   $('#fsRefresh').addEventListener('click',function(){ refreshScreen(); hudOpen(true); });
-  window.pocketDeskBack=function(){ if(state.fs){exitFull();return true} return false; };
+  /* 原生返回键：先收起输入条/快捷条/HUD，再退出全屏 */
+  window.pocketDeskBack=function(){
+    if(!state.fs) return false;
+    if(box.classList.contains('type-open')){ fsTypeOpen(false); return true; }
+    if($('#fsQuickBar').classList.contains('open')){ fsQuickOpen(false); return true; }
+    if($('#fsHud').classList.contains('open')){ hudOpen(false); return true; }
+    exitFull(); return true;
+  };
 
   /* ---------- 文件传输 ---------- */
   var upSeq=0;
