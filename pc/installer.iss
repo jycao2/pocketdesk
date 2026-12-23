@@ -36,6 +36,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "创建桌面快捷方式 / Create a desktop shortcut"; GroupDescription: "附加任务 / Additional tasks:"
+Name: "startonboot"; Description: "开机自动启动 PocketDesk / Start PocketDesk at Windows startup"; GroupDescription: "附加任务 / Additional tasks:"
 
 [Files]
 Source: "..\dist\PocketDesk.exe"; DestDir: "{app}"; DestName: "PocketDesk.exe"; Flags: ignoreversion
@@ -44,6 +45,13 @@ Source: "installed.flag"; DestDir: "{app}"; Flags: ignoreversion
 [Icons]
 Name: "{autoprograms}\PocketDesk"; Filename: "{app}\PocketDesk.exe"
 Name: "{autodesktop}\PocketDesk"; Filename: "{app}\PocketDesk.exe"; Tasks: desktopicon
+
+[Registry]
+; 安装向导勾选时写入当前用户的启动项（无需管理员权限）；界面里的开关也读写同一个值。
+; 只写不删：升级安装时不勾选不会覆盖用户在软件内已配好的开关。
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "PocketDesk"; ValueData: """{app}\PocketDesk.exe"" --boot"; Tasks: startonboot
+; 卸载时无论当初通过安装向导还是软件开关开启，都清理启动项残留。
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: "PocketDesk"; Flags: uninsdeletevalue
 
 [Run]
 Filename: "{app}\PocketDesk.exe"; Description: "启动 PocketDesk / Launch PocketDesk"; Flags: nowait postinstall skipifsilent

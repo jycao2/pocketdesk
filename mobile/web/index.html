@@ -730,6 +730,13 @@ svg.hide{display:none}
       if(state.token) connect();
     },2500);
   }
+  /* 原生壳从首页切回控制页时调用：连接还在就不动，断了立刻重连，不等定时重试 */
+  window.pocketDeskWake=function(){
+    if(state.token && !(state.connected && state.ws && state.ws.readyState===1)){
+      clearTimeout(state.reconnectTimer);
+      connect();
+    }
+  };
 
   /* ---------- 配对 ---------- */
   function nativeTopBar(on){

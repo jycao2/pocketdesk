@@ -257,6 +257,9 @@ public class MainActivity extends Activity {
     private Button modeWanBtn;
     private WebView webView;
     private String currentUrl = "";
+    /** WebView 当前是否正承载电脑控制面板（而非扫码页/空白页）。
+     * 为 true 时切到首页等原生页只隐藏、不销毁，保住 WebSocket 不断连。 */
+    private boolean webAlive = false;
     /** 连接模式：lan = 局域网（默认），wan = 公网（IPv6 直连）。 */
     private String mode = "lan";
     private ValueCallback<Uri[]> fileChooserCallback;
@@ -592,6 +595,7 @@ public class MainActivity extends Activity {
                         + "公网模式需电脑所在宽带支持 IPv6<br>连Wi-Fi时手机需与电脑同一网络</div>"
                         + "<button onclick=\"location.href='" + safe + "'\">重新连接</button>"
                         + "</div></body></html>";
+                webAlive = false;  // 已被错误页覆盖，下次点设备需重新加载
                 view.loadDataWithBaseURL(null, html, "text/html", "utf-8", null);
                 Toast.makeText(MainActivity.this, "连接失败，请检查电脑端服务是否启动", Toast.LENGTH_LONG).show();
             }
@@ -621,6 +625,7 @@ public class MainActivity extends Activity {
                         + "公网模式需电脑所在宽带支持 IPv6</div>"
                         + "<button onclick=\"location.href='" + safe + "'\">重新连接</button>"
                         + "</div></body></html>";
+                webAlive = false;  // 已被错误页覆盖，下次点设备需重新加载
                 view.loadDataWithBaseURL(null, html, "text/html", "utf-8", null);
             }
         });
@@ -1461,9 +1466,13 @@ public class MainActivity extends Activity {
     }
 
     private void openScanner() {
+        // 扫码页复用同一个 WebView，先结束当前控制面板会话
+        webAlive = false;
+        currentUrl = "";
         navShell.setVisibility(View.GONE);
         webPanel.setVisibility(View.VISIBLE);
         findViewById(R.id.topBar).setVisibility(View.GONE);  // 扫码页不需要顶栏
+        webView.stopLoading();
         webView.loadUrl(SCAN_PAGE);
     }
 
@@ -1525,6 +1534,11 @@ public class MainActivity extends Activity {
      */
     private void probeAndConnect(final java.util.List<String> candidates,
                                  final boolean stayHomeIfFail) {
+        // 已连着且目标就是当前电脑：直接切回控制页，不探测、不重载、不断 WebSocket
+        if (webAlive && candidates.size() == 1 && candidates.get(0).equals(currentUrl)) {
+            showWeb();
+            return;
+        }
         new Thread(() -> {
             String hit = null;
             for (String u : candidates) {
@@ -1578,6 +1592,7 @@ public class MainActivity extends Activity {
             prefs.edit().putString(KEY_MODE, mode).apply();
             applyMode(mode);
         }
+        boolean sameAlive = webAlive && url.equals(currentUrl);
         currentUrl = url;
         prefs.edit().putString("wan".equals(mode) ? KEY_ADDR_WAN : KEY_ADDR_LAN, url)
                 .putString(KEY_ADDR, url).apply();
@@ -1586,6 +1601,12 @@ public class MainActivity extends Activity {
         saveDevice(url, null, mode);
         applyImmersiveMode(false);
         findViewById(R.id.topBar).setVisibility(View.VISIBLE);  // 扫码完成恢复顶栏
+        if (sameAlive) {
+            // 同一台电脑的控制页还活着：只恢复显示，不重载
+            showWeb();
+            return;
+        }
+        webAlive = true;
         showWeb();
         webView.loadUrl(url);
     }
@@ -1729,9 +1750,7 @@ public class MainActivity extends Activity {
     /** 底部导航：home = 首页设备列表，me = 我的。 */
     private void showNav(String tab) {
         applyImmersiveMode(false);
-        webView.stopLoading();
-        webView.loadUrl("about:blank");
-        webPanel.setVisibility(View.GONE);
+        hideWebKeepAlive();
         navShell.setVisibility(View.VISIBLE);
         boolean home = "home".equals(tab);
         homePanel.setVisibility(home ? View.VISIBLE : View.GONE);
@@ -1762,9 +1781,7 @@ public class MainActivity extends Activity {
     /** 添加设备页（右下角 ＋ 进入）：扫码 / 手动输入 / 自动发现。 */
     private void showAdd() {
         applyImmersiveMode(false);
-        webView.stopLoading();
-        webView.loadUrl("about:blank");
-        webPanel.setVisibility(View.GONE);
+        hideWebKeepAlive();
         navShell.setVisibility(View.VISIBLE);
         homePanel.setVisibility(View.GONE);
         mePanel.setVisibility(View.GONE);
@@ -1782,6 +1799,21 @@ public class MainActivity extends Activity {
         stopHomeProbe();
         navShell.setVisibility(View.GONE);
         webPanel.setVisibility(View.VISIBLE);
+        applyImmersiveMode(false);
+        // 隐藏期间若 WebSocket 被系统回收，立刻唤醒网页重连，不等 2.5 秒定时重试
+        webView.evaluateJavascript(
+                "(function(){try{if(window.pocketDeskWake)window.pocketDeskWake();}catch(e){}})()",
+                null);
+    }
+
+    /** 切到原生页时隐藏控制网页：已连着电脑就保留 WebView 与 WebSocket，
+     * 只有扫码页/空白页才真正销毁，避免「一返回首页就断连」。 */
+    private void hideWebKeepAlive() {
+        if (!webAlive) {
+            webView.stopLoading();
+            webView.loadUrl("about:blank");
+        }
+        webPanel.setVisibility(View.GONE);
     }
 
     // ==================== 局域网互传 ====================
@@ -1803,9 +1835,7 @@ public class MainActivity extends Activity {
     /** 进入互传页（从「我的」卡片进入）：展示发现页并自动扫描。 */
     private void showTransfer() {
         applyImmersiveMode(false);
-        webView.stopLoading();
-        webView.loadUrl("about:blank");
-        webPanel.setVisibility(View.GONE);
+        hideWebKeepAlive();
         navShell.setVisibility(View.VISIBLE);
         homePanel.setVisibility(View.GONE);
         mePanel.setVisibility(View.GONE);

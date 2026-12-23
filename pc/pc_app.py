@@ -46,13 +46,70 @@ ABOUT_TEXT = (
 DEFAULT_PORT = 18788   # 冷门、且不在 Windows 动态端口段（49152+），撞车概率更低；
                       # 8788 是 1.0.46 及更早的默认口，手机端仍作兼容兜底
 DEFAULT_CONFIG = {
-    "port": DEFAULT_PORT, "port_auto": True, "autostart": False, "discovery": True,
+    "port": DEFAULT_PORT, "port_auto": True, "autostart": False, "boot_autostart": False,
+    "discovery": True,
     "quality": 72, "max_scale": 0.75,
     "save_dir": str(Path.home() / "Downloads" / "PocketDesk"),
     "conn_mode": "lan",  # lan = 局域网（默认） / wan = 公网 IPv6
     "upload_confirm": True,  # True = 接收时确认 / False = 自动接收
     "custom_apps": [],  # 自定义打开程序：[{"name": 显示名, "path": 可执行文件路径}]
 }
+
+# 开机自启动：用当前用户的 Run 键，安装版 PrivilegesRequired=lowest 无需管理员权限。
+# 注意与 DEFAULT_CONFIG["autostart"] 区分：那个是「打开软件时自动开启服务」，
+# 本项才是「登录 Windows 时自动运行 PocketDesk」。
+BOOT_RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+BOOT_RUN_NAME = "PocketDesk"
+
+
+def boot_command() -> str:
+    """生成写进 HKCU Run 的启动命令；--boot 让窗口最小化并立即拉起服务。"""
+    if getattr(sys, "frozen", False):
+        return f'"{Path(sys.executable).resolve()}" --boot'
+    py = Path(sys.executable).resolve()
+    pyw = py.with_name("pythonw.exe")  # 源码运行避免弹出控制台黑框
+    if pyw.is_file():
+        py = pyw
+    return f'"{py}" "{Path(__file__).resolve()}" --boot'
+
+
+def read_boot_command() -> str | None:
+    """读注册表里实际登记的开机自启命令；未登记返回 None。"""
+    if sys.platform != "win32":
+        return None
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, BOOT_RUN_KEY) as key:
+            value, _ = winreg.QueryValueEx(key, BOOT_RUN_NAME)
+        return str(value)
+    except FileNotFoundError:
+        return None
+    except Exception as exc:
+        srv.log(f"读取开机自启失败: {exc}")
+        return None
+
+
+def write_boot_autostart(enabled: bool) -> dict:
+    """写/删 HKCU Run 的 PocketDesk 项。"""
+    if sys.platform != "win32":
+        return {"ok": False, "message": "开机自启仅支持 Windows"}
+    try:
+        import winreg
+        if enabled:
+            with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, BOOT_RUN_KEY,
+                                    0, winreg.KEY_SET_VALUE) as key:
+                winreg.SetValueEx(key, BOOT_RUN_NAME, 0, winreg.REG_SZ, boot_command())
+        else:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, BOOT_RUN_KEY,
+                                0, winreg.KEY_SET_VALUE) as key:
+                try:
+                    winreg.DeleteValue(key, BOOT_RUN_NAME)
+                except FileNotFoundError:
+                    pass
+        return {"ok": True}
+    except Exception as exc:
+        srv.log(f"设置开机自启失败: {exc}")
+        return {"ok": False, "message": f"设置开机自启失败：{exc}"}
 
 
 def resource(rel: str) -> Path:
@@ -124,6 +181,30 @@ class Api:
         self.upload_prompt_cb = None  # 由界面注入；无界面时服务端自动同意
         self.pair_prompt_cb = None  # 由界面注入；无界面时服务端自动同意
         srv.set_log_hook(self.log)
+        self.sync_boot_autostart()
+
+    def sync_boot_autostart(self) -> None:
+        """以注册表实际状态为准同步开关，并自愈升级/搬家后的 exe 路径变化。
+
+        安装向导勾选「开机自动启动」时只写了注册表、gui.json 还是默认值 false，
+        所以不能以配置为唯一真源，否则首次启动就把安装项删掉了。
+        """
+        if sys.platform != "win32":
+            return
+        actual = read_boot_command()
+        cfg_on = bool(self.config.get("boot_autostart"))
+        if actual is None:
+            if cfg_on:
+                self.save_config(boot_autostart=False)
+                srv.log("开机自启项已被移除，已同步关闭开关")
+            return
+        expected = boot_command()
+        if actual != expected:
+            res = write_boot_autostart(True)  # 路径变了：改写为当前 exe
+            if not res.get("ok"):
+                return
+        if not cfg_on:
+            self.save_config(boot_autostart=True)
 
     def save_config(self, **changes: object) -> None:
         self.config.update(changes)
@@ -547,6 +628,14 @@ class Api:
     def set_autostart(self, enabled: bool) -> dict:
         self.save_config(autostart=bool(enabled))
         srv.log("启动时自动开启服务：" + ("已开启" if enabled else "已关闭"))
+        return {"ok": True}
+
+    def set_boot_autostart(self, enabled: bool) -> dict:
+        res = write_boot_autostart(bool(enabled))
+        if not res.get("ok"):
+            return res
+        self.save_config(boot_autostart=bool(enabled))
+        srv.log("开机自动启动：" + ("已开启" if enabled else "已关闭"))
         return {"ok": True}
 
     def set_save_dir(self, path: str) -> dict:
@@ -2574,6 +2663,16 @@ class MainWindow(QMainWindow):
         self.autostart_check.clicked.connect(lambda on: self.api.set_autostart(on))
         h.addWidget(self.autostart_check)
 
+        _, h = self._setting_row(cl, "开机自动启动",
+                                 "登录 Windows 后自动运行 PocketDesk 并开启服务（窗口最小化到任务栏，不弹窗打扰）")
+        self.boot_autostart_check = ToggleSwitch()
+        self.boot_autostart_check.setEnabled(sys.platform == "win32")
+        self.boot_autostart_check.setToolTip(
+            "开启 / 关闭 Windows 开机自动启动（写入当前用户的启动项，无需管理员权限）"
+            if sys.platform == "win32" else "开机自启仅支持 Windows")
+        self.boot_autostart_check.clicked.connect(self.on_boot_autostart)
+        h.addWidget(self.boot_autostart_check)
+
         _, h = self._setting_row(cl, "重置配对码", "已配对的手机需要重新输入新配对码")
         rb = FlatButton("重置")
         rb.setObjectName("ghost")
@@ -3221,6 +3320,16 @@ class MainWindow(QMainWindow):
         self.scale_val.setText(f"{value}%")
         self.api.set_max_scale(value / 100)
 
+    def on_boot_autostart(self, on: bool) -> None:
+        res = self.api.set_boot_autostart(on)
+        if not res.get("ok"):
+            Toast(self, res.get("message", "设置开机自启失败")).popup()
+            self.boot_autostart_check.setChecked(not on)
+            self.refresh()
+            return
+        Toast(self, "已开启开机自动启动" if on else "已关闭开机自动启动").popup()
+        self.refresh()
+
     def open_save_dir(self) -> None:
         """点击存储路径：在资源管理器中打开对应目录（不存在则先创建）。"""
         path = str(self.api.config.get("save_dir") or "").strip()
@@ -3406,6 +3515,7 @@ class MainWindow(QMainWindow):
         # 设置页状态同步（业务只监听 clicked，setChecked 仅驱动开关动画）
         self.discovery_check.setChecked(bool(s["discovery"]))
         self.autostart_check.setChecked(bool(s["autostart"]))
+        self.boot_autostart_check.setChecked(bool(s.get("boot_autostart")))
 
         # 公网模式：显示通路检测卡片并自动检测（30 秒内不重复跑；
         # 但服务启停状态变化后必须立即重测，否则旧结果会和按钮状态打架）
@@ -3568,6 +3678,7 @@ def _wait_single_instance(after_update: bool) -> bool:
 
 def main() -> None:
     after_update = "--after-update" in sys.argv
+    boot = "--boot" in sys.argv  # 由开机自启项拉起：窗口最小化，服务照常自动开启
     if not _wait_single_instance(after_update):
         if after_update:
             # 升级重启是脱离终端拉起的，静默 return 等于「升级完窗口凭空消失」。
@@ -3588,8 +3699,11 @@ def main() -> None:
     app = QApplication(sys.argv)
     app.setFont(QFont("Microsoft YaHei UI", 10))
     win = MainWindow(api)
-    win.show()
-    if "--autostart" in sys.argv or api.config["autostart"]:
+    if boot:
+        win.showMinimized()
+    else:
+        win.show()
+    if boot or "--autostart" in sys.argv or api.config["autostart"]:
         # 升级重启时旧进程刚交还端口，等得久一点（8 秒）再判定「被占用」
         result = api.start(int(api.config["port"]), wait=8.0 if after_update else 1.6,
                            auto=bool(api.config.get("port_auto")))
