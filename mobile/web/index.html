@@ -596,12 +596,16 @@ svg.hide{display:none}
   var $$ = function(s){return Array.prototype.slice.call(document.querySelectorAll(s))};
   var savedTab = localStorage.getItem('pocketdesk_tab') || 'pad';
   if(['pad','keys','acts','files','screen'].indexOf(savedTab)<0) savedTab='pad';
+  /* 公网 IPv6 直连 RTT 高：默认用低一档分辨率/缩放换流畅度，用户手动选过则尊重其选择 */
+  var wanScene = (pairScene()==='ipv6');
   var state = {
     token: localStorage.getItem('pocketdesk_token') || '',
     ws: null, connected: false, latency: 0, pingTimer: null, reconnectTimer: null,
     sens: parseFloat(localStorage.getItem('pocketdesk_sens') || '1'),
     auto: false, tab: savedTab, mods: {}, dragging: false,
-    fs: false, rot: 'landscape', zoom: {scale:1, x:0, y:0}, res: 1080,
+    fs: false, rot: 'landscape', zoom: {scale:1, x:0, y:0},
+    res: parseInt(localStorage.getItem('pocketdesk_res')||'0',10) || (wanScene?720:1080),
+    scale: localStorage.getItem('pocketdesk_scale') || (wanScene?'0.5':'0.75'),
     quietUntil: 0, quietTimer: null
   };
 
@@ -1222,16 +1226,42 @@ svg.hide{display:none}
     }).catch(function(e){ toast('截图失败: '+e.message); });
   }
 
-  /* 实时流式刷新：连续取帧，全屏约 8-10fps、缩略图约 3fps */
+  /* 实时流式刷新：取完一帧只补「目标间隔 - 实际耗时」，不再固定空等；
+     公网高 RTT 时按实测整帧耗时自动降画质/分辨率，避免画面滞后 */
   var streaming=false, streamFrames=0, streamT0=0;
+  var streamAvg=0, streamSlow=0, streamTier=0, streamHinted=false;
+  function streamQuality(){
+    var base = state.fs ? 58 : (parseFloat(state.scale)>=1 ? 65 : 58);
+    if(wanScene) base = Math.min(base, 46);
+    return Math.max(30, base - streamTier * 8);
+  }
   function streamUrl(){
-    var q = state.fs ? 58 : (state.scale==='1' ? 65 : 58);
     return '/api/screen?token='+encodeURIComponent(state.token)
-      +scaleParam()+'&quality='+q+'&_='+Date.now();
+      +scaleParam()+'&quality='+streamQuality()+'&_='+Date.now();
+  }
+  function adaptStream(cost){
+    streamAvg = streamAvg ? streamAvg*0.65 + cost*0.35 : cost;
+    streamSlow = streamAvg > 420 ? streamSlow+1 : 0;
+    if(streamSlow < 4 || streamTier >= 2) return;
+    streamSlow = 0; streamTier++;
+    if(state.fs){
+      if(streamTier===1 && state.res>720) state.res=720;
+      if(streamTier===2 && state.res>480) state.res=480;
+      resLabel();
+    }else{
+      var s = parseFloat(state.scale);
+      if(streamTier===1 && s>0.5) state.scale='0.5';
+      if(streamTier===2 && s>0.35) state.scale='0.4';
+      $('#scaleLabel').textContent=Math.round(parseFloat(state.scale)*100)+'%';
+    }
+    if(!streamHinted){ streamHinted=true; toast('网络较慢，已自动降低画质以提升流畅度'); }
   }
   function streamLoop(){
     if(!streaming) return;
-    fetch(streamUrl()).then(function(r){
+    var t0=Date.now(), done=false;
+    var ctrl = (typeof AbortController!=='undefined') ? new AbortController() : null;
+    var guard = setTimeout(function(){ if(ctrl && !done) ctrl.abort(); }, 3200);
+    fetch(streamUrl(), ctrl ? {signal:ctrl.signal} : undefined).then(function(r){
       if(!r.ok) throw new Error('未授权');
       return r.blob();
     }).then(function(blob){
@@ -1250,14 +1280,20 @@ svg.hide{display:none}
         streamFrames=0; streamT0=now;
       }
     }).catch(function(e){
-      if(streaming) $('#screenTime').textContent='流式中断，重试中…';
+      if(streaming && e && e.name!=='AbortError')
+        $('#screenTime').textContent='流式中断，重试中…';
     }).then(function(){
-      if(streaming) setTimeout(streamLoop, state.fs ? 110 : 350);
+      done=true; clearTimeout(guard);
+      if(!streaming) return;
+      var cost = Date.now() - t0;
+      adaptStream(cost);
+      var gap = Math.max(0, (state.fs ? 100 : 300) - cost);
+      setTimeout(streamLoop, gap);
     });
   }
   function startStream(){
     if(streaming || !(state.connected && state.ws && state.ws.readyState===1)) return;
-    streaming=true; streamFrames=0; streamT0=Date.now();
+    streaming=true; streamFrames=0; streamT0=Date.now(); streamAvg=0; streamSlow=0;
     streamLoop();
   }
   function stopStream(){
@@ -1265,8 +1301,11 @@ svg.hide{display:none}
   }
   $('#refreshScreen').addEventListener('click',function(){ stopStream(); refreshScreen(); });
   $('#fsRefresh').addEventListener('click',refreshScreen);
-  /* 清晰度自定义下拉 */
-  state.scale='0.75';
+  /* 清晰度自定义下拉（与公网默认档位/本地选择同步） */
+  $('#scaleLabel').textContent=Math.round(parseFloat(state.scale)*100)+'%';
+  $$('#scaleMenu .dd-item').forEach(function(it){
+    it.classList.toggle('act', it.dataset.v===state.scale);
+  });
   $('#scaleBtn').addEventListener('click',function(e){
     e.stopPropagation();
     $('#scaleMenu').classList.toggle('open');
@@ -1280,6 +1319,8 @@ svg.hide{display:none}
       state.scale=it.dataset.v;
       $('#scaleLabel').textContent=Math.round(parseFloat(state.scale)*100)+'%';
       $('#scaleMenu').classList.remove('open');
+      try{ localStorage.setItem('pocketdesk_scale',state.scale); }catch(e){}
+      streamTier=0; streamSlow=0; streamHinted=false;  // 用户手动选档后重新自适应
       stopStream(); refreshScreen();
     });
   });
@@ -1604,6 +1645,8 @@ svg.hide{display:none}
     var i=RES_STEPS.indexOf(state.res);
     state.res=RES_STEPS[(i+1)%RES_STEPS.length];
     resLabel();
+    try{ localStorage.setItem('pocketdesk_res',String(state.res)); }catch(e){}
+    streamTier=0; streamSlow=0; streamHinted=false;  // 用户手动选档后重新自适应
     toast('分辨率 '+resName(state.res)); vibrate();
     refreshScreen(); hudOpen(true);
   });

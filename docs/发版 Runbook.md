@@ -16,7 +16,7 @@
       CI 按 `## v<版本号>` 精确匹配；写错格式 → Release 正文截取为空。
 - [ ] **版本号三处一致**：
       - 仓库根 `VERSION`（如 `1.0.47`）
-      - `mobile/android/app/build.gradle` 的 `versionCode` / `versionName`（当前 10049 / 1.0.49，发版同步升）
+      - `mobile/android/app/build.gradle` 的 `versionCode` / `versionName`（当前 10050 / 1.0.50，发版同步升）
       - CHANGELOG 顶部版本号
 - [ ] **CI 守卫已满足**：`release.yml` 的 `verify-version` job 会比对 `VERSION` 与 tag，不一致直接失败。
 - [ ] **本地冒烟**：`python tests/smoke_test.py --port 18788`（服务先起）；GUI 离屏测试 `test_copy_btn.py` / `test_fix_dialog.py` 等。

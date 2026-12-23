@@ -3,7 +3,14 @@ from __future__ import annotations
 
 import io
 
-from PIL import ImageGrab
+from PIL import Image, ImageGrab
+
+# 缩放用 BILINEAR 而不是默认 BICUBIC：实时刷屏时每帧都要缩放，
+# 高分辨率下能省下可观的 CPU 时间；老版本 Pillow 没有 Resampling 枚举，做兼容回退。
+try:
+    _RESAMPLE = Image.Resampling.BILINEAR
+except AttributeError:  # Pillow < 9.1（Win7 32 位 Python 3.8 环境）
+    _RESAMPLE = getattr(Image, "BILINEAR", Image.BICUBIC)
 
 
 def capture(scale: float = 1.0, quality: int = 72,
@@ -19,9 +26,9 @@ def capture(scale: float = 1.0, quality: int = 72,
         # 选了分辨率档位就只按目标高度等比缩放，超过原始高度则保持原始，绝不回退 scale
         if 0 < target_height < height:
             s = float(target_height) / height
-            img = img.resize((max(1, int(width * s)), int(target_height)))
+            img = img.resize((max(1, int(width * s)), int(target_height)), _RESAMPLE)
     elif scale and 0 < scale < 1:
-        img = img.resize((max(1, int(width * scale)), max(1, int(height * scale))))
+        img = img.resize((max(1, int(width * scale)), max(1, int(height * scale))), _RESAMPLE)
     buf = io.BytesIO()
     img.convert("RGB").save(buf, format="JPEG", quality=max(20, min(95, int(quality))))
     return buf.getvalue(), width, height
