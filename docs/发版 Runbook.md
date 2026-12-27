@@ -53,7 +53,7 @@ flowchart LR
 ```
 
 - **五个构建并行**：PC 三架构 + Android + macOS（`macos-latest`，Python 3.12 + PySide6 + PyInstaller）。PC 用 `PD_SKIP_BUMP=1`（不递增版本，以 tag 为准）+ `PD_RELEASE=1`（正式包，无 beta 标记）。
-- **macOS**：`pc/build_mac.py` → `iconutil` 生成 `app.icns` → PyInstaller `--onedir --windowed --osx-bundle-identifier com.pocketdesk.app` 产出 `dist/PocketDesk.app` → ad-hoc `codesign --force --deep --sign -` → `hdiutil create` 打 `PocketDesk-v<版本>-macos.dmg`。无 Apple 公证，用户首次打开需右键 → 打开。
+- **macOS**：`macos-latest` 当前为 arm64 运行器、PySide6 6.12 轮子要求 macOS 14+，产物仅支持 Apple 芯片且最低 macOS 14（不支持 Intel）；`pc/build_mac.py` → `iconutil` 生成 `app.icns` → PyInstaller `--onedir --windowed --osx-bundle-identifier com.pocketdesk.app` 产出 `dist/PocketDesk.app` → ad-hoc `codesign --force --deep --sign -` → `hdiutil create` 打 `PocketDesk-v<版本>-macos.dmg`。无 Apple 公证，用户首次打开需右键 → 打开。
 - **Android**：从 Secret 还原 keystore 到 `$RUNNER_TEMP`，用环境变量指向它；随后 `apksigner verify --print-certs` 校验 SHA‑256 必须等于 `13a609ed75eb434c37c38464f7ca5a5b3aa1804643d1c1d9239de02e5a465e38`，否则构建失败。
 - **release job**：先 `gh release create --draft` → `gh release upload` 全部资产 → 校验资产数≥8 → `gh release edit --draft=false --latest`。草稿阶段不进 `/releases/latest` 与 `releases.atom`，客户端看不到半成品。
 - **一个仓库只留一个 latest**：`gh release edit --latest` 会把本版设为最新。

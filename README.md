@@ -1,6 +1,6 @@
 # PocketDesk · 掌中桌面
 
-用手机控制电脑。电脑端是深色卡片风格的桌面软件（PySide6 / PySide2 双兼容，支持 Win7~Win11 与 macOS 11+），手机端是真正可安装的 APK（Android WebView，兼容 Android 5.0+）；两端通过同一 Wi‑Fi 局域网直连，**不经过任何外部服务器**。
+用手机控制电脑。电脑端是深色卡片风格的桌面软件（PySide6 / PySide2 双兼容，支持 Win7~Win11 与 macOS 14+（Apple 芯片）），手机端是真正可安装的 APK（Android WebView，兼容 Android 5.0+）；两端通过同一 Wi‑Fi 局域网直连，**不经过任何外部服务器**。
 
 ## 界面预览
 
@@ -53,7 +53,7 @@
 | 电脑端 Win7 64 位免安装 | `PocketDesk-v*.*.*-win7-64.exe` | Windows 7 / 8 / 8.1 64 位 | 单文件绿色版 |
 | 电脑端 Win7 32 位安装版 | `PocketDesk-v*.*.*-win7-32-setup.exe` | Windows 7 / 8 / 8.1 32 位（也兼容 64 位系统） | 安装版，**支持应用内自动更新** |
 | 电脑端 Win7 32 位免安装 | `PocketDesk-v*.*.*-win7-32.exe` | Windows 7 / 8 / 8.1 32 位（也兼容 64 位系统） | 单文件绿色版 |
-| 电脑端 macOS 版 | `PocketDesk-v*.*.*-macos.dmg` | macOS 11+（Apple Silicon / Intel） | 打开 dmg 拖入「应用程序」；首次打开需按提示授予辅助功能与屏幕录制；更新时下载 dmg 并打开，拖入覆盖即可 |
+| 电脑端 macOS 版 | `PocketDesk-v*.*.*-macos.dmg` | macOS 14+（Apple 芯片 / arm64） | 打开 dmg 拖入「应用程序」；首次打开需按提示授予辅助功能与屏幕录制；更新时下载 dmg 并打开，拖入覆盖即可 |
 | 手机端 | `PocketDesk-v*.*.*-android.apk` | Android 5.0+ | 安装时允许「未知来源」即可 |
 
 > Win7/8 包基于 Qt 5（PySide2）构建；Win10 及以上请优先使用 `win64` 包（Qt 6，性能与渲染更好）。

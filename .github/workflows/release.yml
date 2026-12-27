@@ -7,7 +7,7 @@ name: Release
 #   - PocketDesk-vX-win7-64-setup.exe    Windows 7/8/8.1 64 位安装版（Inno Setup）
 #   - PocketDesk-vX-win7-32.exe          Windows 7/8/8.1 32 位免安装版（Python 3.8 x86 + PySide2/Qt5）
 #   - PocketDesk-vX-win7-32-setup.exe    Windows 7/8/8.1 32 位安装版（Inno Setup）
-#   - PocketDesk-vX-macos.dmg            macOS 11+ .app 镜像（Python 3.12 + PySide6）
+#   - PocketDesk-vX-macos.dmg            macOS 14+ Apple 芯片 .app 镜像（macos-latest arm64 + Python 3.12 + PySide6）
 #   - PocketDesk-vX-android.apk          Android 5.0+（minSdk 21）
 on:
   push:
