@@ -11,11 +11,13 @@ try:
     from PySide6.QtCore import *  # noqa: F401,F403
     from PySide6.QtGui import *  # noqa: F401,F403
     from PySide6.QtWidgets import *  # noqa: F401,F403
+    from PySide6.QtNetwork import QLocalServer, QLocalSocket  # noqa: F401
     QT_BINDING = "PySide6"
 except ImportError:  # Win7 兼容包：Python 3.8 + PySide2（Qt 5.15 仍支持 Win7）
     from PySide2.QtCore import *  # noqa: F401,F403
     from PySide2.QtGui import *  # noqa: F401,F403
     from PySide2.QtWidgets import *  # noqa: F401,F403
+    from PySide2.QtNetwork import QLocalServer, QLocalSocket  # noqa: F401
     QT_BINDING = "PySide2"
     # PySide2 只有 exec_()，补上 PEP8 的 exec 别名，业务代码无需分支
     if not hasattr(QDialog, "exec"):

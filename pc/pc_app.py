@@ -35,7 +35,12 @@ def app_version_short() -> str:
     return v[:-5] if v.endswith("-beta") else v
 
 
-IS_INSTALLED = (Path(sys.executable).resolve().parent / "installed.flag").exists()
+IS_WIN = sys.platform == "win32"
+IS_MAC = sys.platform == "darwin"
+
+# macOS 用 .dmg 分发（拖入应用程序），不做进程内 exe 自替换；
+# Windows 安装版同目录有 installed.flag 才启用热更新。
+IS_INSTALLED = (not IS_MAC and (Path(sys.executable).resolve().parent / "installed.flag").exists())
 ABOUT_TEXT = (
     f"<b>PocketDesk · 掌中桌面 v{app_version_short()}</b><br>"
     + ("<span style='color:#f59e0b'>当前为本地构建的测试版（BETA），非正式发布包</span><br>"
@@ -55,66 +60,130 @@ DEFAULT_CONFIG = {
     "custom_apps": [],  # 自定义打开程序：[{"name": 显示名, "path": 可执行文件路径}]
 }
 
-# 开机自启动：用当前用户的 Run 键，安装版 PrivilegesRequired=lowest 无需管理员权限。
+# 开机自启动：Windows 用 HKCU Run 键（无需管理员权限）；
+# macOS 用当前用户的 LaunchAgent plist（~/Library/LaunchAgents，同样无需管理员权限）。
 # 注意与 DEFAULT_CONFIG["autostart"] 区分：那个是「打开软件时自动开启服务」，
-# 本项才是「登录 Windows 时自动运行 PocketDesk」。
+# 本项才是「登录系统时自动运行 PocketDesk」。
 BOOT_RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 BOOT_RUN_NAME = "PocketDesk"
+BOOT_PLIST = Path.home() / "Library" / "LaunchAgents" / "com.pocketdesk.app.plist"
 
 
 def boot_command() -> str:
-    """生成写进 HKCU Run 的启动命令；--boot 让窗口最小化并立即拉起服务。"""
+    """生成写进启动项的启动命令；--boot 让窗口最小化并立即拉起服务。"""
+    if IS_MAC:
+        # 用 shlex.join 与 read_boot_command() 的回读格式保持一致，避免误判路径变化
+        import shlex
+        args = [str(Path(sys.executable).resolve())]
+        if not getattr(sys, "frozen", False):
+            args.append(str(Path(__file__).resolve()))
+        args.append("--boot")
+        return shlex.join(args)
     if getattr(sys, "frozen", False):
         return f'"{Path(sys.executable).resolve()}" --boot'
     py = Path(sys.executable).resolve()
-    pyw = py.with_name("pythonw.exe")  # 源码运行避免弹出控制台黑框
-    if pyw.is_file():
-        py = pyw
+    if IS_WIN:
+        pyw = py.with_name("pythonw.exe")  # 源码运行避免弹出控制台黑框
+        if pyw.is_file():
+            py = pyw
     return f'"{py}" "{Path(__file__).resolve()}" --boot'
 
 
-def read_boot_command() -> str | None:
-    """读注册表里实际登记的开机自启命令；未登记返回 None。"""
-    if sys.platform != "win32":
-        return None
+def _launchctl(*args: str) -> None:
     try:
-        import winreg
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, BOOT_RUN_KEY) as key:
-            value, _ = winreg.QueryValueEx(key, BOOT_RUN_NAME)
-        return str(value)
-    except FileNotFoundError:
-        return None
+        subprocess.run(["launchctl", *args], capture_output=True, timeout=8)
     except Exception as exc:
-        srv.log(f"读取开机自启失败: {exc}")
-        return None
+        srv.log(f"launchctl {args[0]} 失败: {exc}")
+
+
+def read_boot_command() -> str | None:
+    """读启动项里实际登记的命令；未登记返回 None。"""
+    if IS_MAC:
+        try:
+            import plistlib
+            import shlex
+            if not BOOT_PLIST.is_file():
+                return None
+            data = plistlib.loads(BOOT_PLIST.read_bytes())
+            args = data.get("ProgramArguments") or []
+            return shlex.join(str(a) for a in args) if args else None
+        except Exception as exc:
+            srv.log(f"读取开机自启失败: {exc}")
+            return None
+    if IS_WIN:
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, BOOT_RUN_KEY) as key:
+                value, _ = winreg.QueryValueEx(key, BOOT_RUN_NAME)
+            return str(value)
+        except FileNotFoundError:
+            return None
+        except Exception as exc:
+            srv.log(f"读取开机自启失败: {exc}")
+            return None
+    return None
 
 
 def write_boot_autostart(enabled: bool) -> dict:
-    """写/删 HKCU Run 的 PocketDesk 项。"""
-    if sys.platform != "win32":
-        return {"ok": False, "message": "开机自启仅支持 Windows"}
-    try:
-        import winreg
-        if enabled:
-            with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, BOOT_RUN_KEY,
+    """写/删开机自启项（Windows HKCU Run / macOS LaunchAgent）。"""
+    if IS_MAC:
+        try:
+            import plistlib
+            import shlex
+            if enabled:
+                BOOT_PLIST.parent.mkdir(parents=True, exist_ok=True)
+                payload = {
+                    "Label": "com.pocketdesk.app",
+                    "ProgramArguments": shlex.split(boot_command()),
+                    "RunAtLoad": True,
+                    "ProcessType": "Background",
+                }
+                BOOT_PLIST.write_bytes(plistlib.dumps(payload))
+                uid = os.getuid()
+                _launchctl("bootout", f"gui/{uid}", str(BOOT_PLIST))
+                _launchctl("bootstrap", f"gui/{uid}", str(BOOT_PLIST))
+            else:
+                uid = os.getuid()
+                _launchctl("bootout", f"gui/{uid}", str(BOOT_PLIST))
+                _launchctl("unload", "-w", str(BOOT_PLIST))
+                BOOT_PLIST.unlink(missing_ok=True)
+            return {"ok": True}
+        except Exception as exc:
+            srv.log(f"设置开机自启失败: {exc}")
+            return {"ok": False, "message": f"设置开机自启失败：{exc}"}
+    if IS_WIN:
+        try:
+            import winreg
+            if enabled:
+                with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, BOOT_RUN_KEY,
+                                        0, winreg.KEY_SET_VALUE) as key:
+                    winreg.SetValueEx(key, BOOT_RUN_NAME, 0, winreg.REG_SZ, boot_command())
+            else:
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, BOOT_RUN_KEY,
                                     0, winreg.KEY_SET_VALUE) as key:
-                winreg.SetValueEx(key, BOOT_RUN_NAME, 0, winreg.REG_SZ, boot_command())
-        else:
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, BOOT_RUN_KEY,
-                                0, winreg.KEY_SET_VALUE) as key:
-                try:
-                    winreg.DeleteValue(key, BOOT_RUN_NAME)
-                except FileNotFoundError:
-                    pass
-        return {"ok": True}
-    except Exception as exc:
-        srv.log(f"设置开机自启失败: {exc}")
-        return {"ok": False, "message": f"设置开机自启失败：{exc}"}
+                    try:
+                        winreg.DeleteValue(key, BOOT_RUN_NAME)
+                    except FileNotFoundError:
+                        pass
+            return {"ok": True}
+        except Exception as exc:
+            srv.log(f"设置开机自启失败: {exc}")
+            return {"ok": False, "message": f"设置开机自启失败：{exc}"}
+    return {"ok": False, "message": "当前系统不支持开机自启"}
 
 
 def resource(rel: str) -> Path:
     base = getattr(sys, "_MEIPASS", None)
     return (Path(base) if base else ROOT) / rel
+
+
+def app_icon_path() -> Path:
+    """macOS 优先用 icns，找不到回退 ico（Qt 自带 ico 插件）。"""
+    if IS_MAC:
+        icns = resource("app.icns")
+        if icns.is_file():
+            return icns
+    return resource("app.ico")
 
 
 def _refresh_icon(color: str = "#6fdcff", size_px: int = 96) -> QIcon:
@@ -184,12 +253,12 @@ class Api:
         self.sync_boot_autostart()
 
     def sync_boot_autostart(self) -> None:
-        """以注册表实际状态为准同步开关，并自愈升级/搬家后的 exe 路径变化。
+        """以启动项实际状态为准同步开关，并自愈升级/搬家后的 exe 路径变化。
 
-        安装向导勾选「开机自动启动」时只写了注册表、gui.json 还是默认值 false，
-        所以不能以配置为唯一真源，否则首次启动就把安装项删掉了。
+        安装向导勾选「开机自动启动」时只写了启动项、gui.json 还是默认值 false，
+        所以不能以配置为唯一真源，否则首次启动就把启动项删掉了。
         """
-        if sys.platform != "win32":
+        if not (IS_WIN or IS_MAC):
             return
         actual = read_boot_command()
         cfg_on = bool(self.config.get("boot_autostart"))
@@ -536,7 +605,15 @@ class Api:
         return out
 
     def _diag_firewall(self) -> dict | None:
-        """查询 PocketDesk 防火墙规则；非 Windows 或查询失败返回 None。"""
+        """查询防火墙规则；macOS 给系统防火墙提示，其它平台返回 None。"""
+        if IS_MAC:
+            return {
+                "name": "系统防火墙", "ok": None,
+                "note": "macOS 首次收到手机连接时会弹「允许传入网络连接」，请点「允许」",
+                "fix": "手机连不上且没弹授权框：\n"
+                       "① 打开 系统设置 → 网络 → 防火墙，确认防火墙未开启或已允许 PocketDesk；\n"
+                       "② 若之前误点了「拒绝」，在防火墙选项里删除 PocketDesk 的阻止记录后重试。",
+            }
         if os.name != "nt":
             return None
         try:
@@ -664,13 +741,23 @@ class Api:
 
     def copy(self, text: str) -> dict:
         try:
-            subprocess.run(["clip"], input=str(text), text=True, encoding="utf-8",
-                           check=True, creationflags=subprocess.CREATE_NO_WINDOW)
+            if IS_MAC:
+                subprocess.run(["pbcopy"], input=str(text), text=True, encoding="utf-8",
+                               check=True)
+            else:
+                subprocess.run(["clip"], input=str(text), text=True, encoding="utf-8",
+                               check=True, creationflags=subprocess.CREATE_NO_WINDOW)
         except Exception:
             return {"ok": False}
         return {"ok": True}
 
     def firewall(self) -> dict:
+        if IS_MAC:
+            # macOS 应用防火墙是「允许/阻止传入连接」的系统设置，无需管理员批处理
+            subprocess.Popen(
+                ["open", "x-apple.systempreferences:com.apple.preference.security?Firewall"],
+                shell=False)
+            return {"ok": True, "message": "已打开系统防火墙设置"}
         bat = resource("allow_firewall.bat")
         if not bat.exists():
             return {"ok": False, "message": "找不到防火墙脚本"}
@@ -684,7 +771,7 @@ class Api:
 
 COMBO_ARROW = str(resource("combo_arrow.png")).replace("\\", "/")
 STYLE = """
-QWidget { color:#eaf1ff; font-family:'Microsoft YaHei UI','Segoe UI',sans-serif; font-size:13px; }
+QWidget { color:#eaf1ff; font-family:'Microsoft YaHei UI','Segoe UI','PingFang SC','Helvetica Neue',sans-serif; font-size:13px; }
 QMainWindow, QWidget#central, QWidget#pageContent { background:#080d18; }
 QWidget#sidebar { background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #0d1526,stop:1 #090f1d);
                   border-right:1px solid #1d2b47; }
@@ -999,8 +1086,10 @@ def ver_tuple(v: str) -> tuple[int, ...]:
 
 def _pc_asset_name(ver: str) -> str | None:
     """按当前系统挑选合适的 PC 安装包：
-    Win10/11 → win64（PySide6 主包）；Win7/8/8.1 → win7-64 / win7-32（PySide2 兼容包）。
-    非 Windows 返回 None。"""
+    Win10/11 → win64（PySide6 主包）；Win7/8/8.1 → win7-64 / win7-32（PySide2 兼容包）；
+    macOS → dmg（拖入应用程序）。"""
+    if IS_MAC:
+        return f"PocketDesk-v{ver}-macos.dmg"
     if os.name != "nt":
         return None
     try:
@@ -1206,14 +1295,17 @@ _UPDATE_DIR: "Path | None" = None
 
 
 def _update_dir() -> Path:
-    """更新包与日志的固定落点：%LOCALAPPDATA%\\PocketDesk\\update（不可写时退回 TEMP）。"""
+    """更新包与日志的固定落点：Windows %LOCALAPPDATA%/PocketDesk/update，
+    macOS ~/Library/Application Support/PocketDesk/update（不可写时退回 TEMP）。"""
     global _UPDATE_DIR
     if _UPDATE_DIR is not None:
         return _UPDATE_DIR
-    candidates = [
+    candidates = ([
+        Path.home() / "Library" / "Application Support" / "PocketDesk" / "update",
+        Path.home() / "Downloads",
+    ] if IS_MAC else [
         Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "PocketDesk" / "update",
-        Path(tempfile.gettempdir()) / "pocketdesk_update",
-    ]
+    ]) + [Path(tempfile.gettempdir()) / "pocketdesk_update"]
     for base in candidates:
         try:
             base.mkdir(parents=True, exist_ok=True)
@@ -1355,7 +1447,7 @@ def _cleanup_update_leftovers() -> None:
 
 
 class UpdateDialog(RoundDialog):
-    """应用内更新弹窗：安装版下载并自动替换重启；免安装版只引导去发布页手动下载。"""
+    """应用内更新弹窗：Windows 安装版自动替换重启；macOS 下载 dmg 并打开；免安装版引导发布页。"""
 
     def __init__(self, parent: QWidget, cur_ver: str, rel: dict, portable: bool = False) -> None:
         super().__init__(parent, width=460)
@@ -1393,7 +1485,8 @@ class UpdateDialog(RoundDialog):
         self.progress.setVisible(False)
         v.addWidget(self.progress)
         self.status = self._text(
-            "免安装版不做自动替换，请点「去下载」到发布页手动下载新版 exe 覆盖"
+            "将下载 macOS 安装镜像并打开，拖入「应用程序」即可完成升级" if IS_MAC
+            else "免安装版不做自动替换，请点「去下载」到发布页手动下载新版 exe 覆盖"
             if portable else "", "#8b9ab8")
         self.status.setWordWrap(True)
         self.status.setTextFormat(Qt.RichText)       # 失败时给「改用浏览器下载」链接
@@ -1401,7 +1494,8 @@ class UpdateDialog(RoundDialog):
         v.addWidget(self.status)
 
         btns = QHBoxLayout()
-        self.install_btn = QPushButton("去下载" if portable else "立即更新")
+        self.install_btn = QPushButton(
+            "下载安装镜像" if IS_MAC else ("去下载" if portable else "立即更新"))
         self.install_btn.setObjectName("primary")
         self.install_btn.setCursor(Qt.PointingHandCursor)
         self.install_btn.clicked.connect(self._primary_action)
@@ -1448,7 +1542,8 @@ class UpdateDialog(RoundDialog):
             webbrowser.open(self.rel["html_url"])
             self.reject()
             return
-        self._tmp_file = _update_dir() / str(asset["name"])
+        self._tmp_file = ((Path.home() / "Downloads" / str(asset["name"]))
+                          if IS_MAC else _update_dir() / str(asset["name"]))
         self.progress.setRange(0, 100)
         self.progress.setValue(0)
         self.progress.setVisible(True)
@@ -1472,9 +1567,20 @@ class UpdateDialog(RoundDialog):
     def _on_done(self, ok: bool, info: str) -> None:
         if not ok:
             # 网络类失败（已自动续传重试过）：按钮变「重试下载」，再失败就拿浏览器兜底
-            retryable = bool(self.rel.get("pc_asset")) and not self.portable
+            retryable = bool(self.rel.get("pc_asset")) and (not self.portable or IS_MAC)
             self._fail(info if info.startswith("新版本") else "下载失败：" + str(info),
                        retryable=retryable)
+            return
+        if IS_MAC:
+            # macOS 不替换运行中的 .app：打开 dmg，由用户拖入「应用程序」完成升级
+            try:
+                subprocess.Popen(["open", str(self._tmp_file)], shell=False)
+                self.status.setText("已下载并打开安装镜像，请将 PocketDesk 拖入「应用程序」")
+                self.install_btn.setText("完成")
+                Toast(self, "已将新版 dmg 下载到「下载」并打开，拖入应用程序即可升级").popup(4000)
+                self.accept()
+            except Exception as exc:
+                self._fail(f"已下载到「下载/{Path(self._tmp_file).name}」，请手动双击安装：{exc}")
             return
         # 之前的版本在这里生成 %TEMP%\*.bat 交给 cmd 执行，脚本一旦没落地就永远停在
         # 「正在重启升级…」。改成进程内替换：有日志、失败必回滚、失败必给出原因和出口。
@@ -1588,9 +1694,19 @@ def _scan_registry() -> list[tuple[str, str]]:
 
 def scan_installed_apps() -> list[tuple[str, str]]:
     """扫描已安装程序，返回按名称排序的 [(名称, 目标路径)] 去重列表。
-    优先 PowerShell COM 解析全部 .lnk（最全）；失败/为空时回退纯 Python 注册表扫描，
-    确保打包成 exe（子进程被安全软件拦截）时依然能列出程序。
+    macOS 扫描 /Applications 与 ~/Applications 的 .app；
+    Windows 优先 PowerShell COM 解析全部 .lnk，失败时回退纯 Python 注册表扫描。
     """
+    if IS_MAC:
+        found: dict[str, tuple[str, str]] = {}
+        for root in (Path("/Applications"), Path.home() / "Applications"):
+            try:
+                for item in root.iterdir():
+                    if item.suffix.lower() == ".app" and item.is_dir():
+                        found.setdefault(item.stem.lower(), (item.stem, str(item)))
+            except OSError:
+                continue
+        return sorted(found.values(), key=lambda x: x[0].lower())
     found: dict[str, tuple[str, str]] = {}
     ps = (
         "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8;"
@@ -1968,6 +2084,20 @@ class MainWindow(QMainWindow):
     # 诊断线程 -> 界面线程：公网通路检测结果
     diagDone = Signal(list)
 
+    def _on_ipc_connection(self) -> None:
+        conn = self._ipc_server.nextPendingConnection()
+        if not conn:
+            return
+
+        def _handle() -> None:
+            conn.readAll()
+            self.showNormal()
+            self.raise_()
+            self.activateWindow()
+            conn.disconnectFromServer()
+
+        conn.readyRead.connect(_handle)
+
     def __init__(self, api: Api):
         super().__init__()
         self.api = api
@@ -1982,7 +2112,13 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("PocketDesk · 掌中桌面")
         self.setMinimumSize(1080, 720)
         self.resize(1120, 760)
-        self.setWindowIcon(QIcon(str(resource("app.ico"))))
+        self.setWindowIcon(QIcon(str(app_icon_path())))
+        if IS_MAC:
+            # 单实例唤起：另一个实例通过 QLocalSocket 发 wake，这里恢复并置前窗口
+            self._ipc_server = QLocalServer(self)
+            QLocalServer.removeServer("PocketDesk_SingleInstance")
+            self._ipc_server.newConnection.connect(self._on_ipc_connection)
+            self._ipc_server.listen("PocketDesk_SingleInstance")
         self.setStyleSheet(STYLE)
         self.last_logs = 0
         self._last_clients = 0
@@ -2160,7 +2296,7 @@ class MainWindow(QMainWindow):
         bh.setContentsMargins(0, 0, 0, 0)
         bh.setSpacing(11)
         logo = QLabel()
-        logo.setPixmap(QIcon(str(resource("app.ico"))).pixmap(40, 40))
+        logo.setPixmap(QIcon(str(app_icon_path())).pixmap(40, 40))
         bh.addWidget(logo)
         bt = QWidget()
         bv = QVBoxLayout(bt)
@@ -2663,15 +2799,37 @@ class MainWindow(QMainWindow):
         self.autostart_check.clicked.connect(lambda on: self.api.set_autostart(on))
         h.addWidget(self.autostart_check)
 
-        _, h = self._setting_row(cl, "开机自动启动",
-                                 "登录 Windows 后自动运行 PocketDesk 并开启服务（窗口最小化到任务栏，不弹窗打扰）")
+        _, h = self._setting_row(
+            cl, "开机自动启动",
+            ("登录 macOS 后自动运行 PocketDesk 并开启服务（窗口最小化，不弹窗打扰）"
+             if IS_MAC else
+             "登录 Windows 后自动运行 PocketDesk 并开启服务（窗口最小化到任务栏，不弹窗打扰）"))
         self.boot_autostart_check = ToggleSwitch()
-        self.boot_autostart_check.setEnabled(sys.platform == "win32")
+        self.boot_autostart_check.setEnabled(IS_WIN or IS_MAC)
         self.boot_autostart_check.setToolTip(
-            "开启 / 关闭 Windows 开机自动启动（写入当前用户的启动项，无需管理员权限）"
-            if sys.platform == "win32" else "开机自启仅支持 Windows")
+            "开启 / 关闭 macOS 登录时自动启动（写入 ~/Library/LaunchAgents）" if IS_MAC
+            else "开启 / 关闭 Windows 开机自动启动（写入当前用户的启动项，无需管理员权限）"
+            if IS_WIN else "当前系统不支持开机自启")
         self.boot_autostart_check.clicked.connect(self.on_boot_autostart)
         h.addWidget(self.boot_autostart_check)
+
+        if IS_MAC:
+            _, h = self._setting_row(
+                cl, "辅助功能 / 屏幕录制权限",
+                "首次控制或抓屏需授权；授权后点「重新检测」刷新状态")
+            self.mac_perm_label = self.label("", "muted")
+            h.addWidget(self.mac_perm_label)
+            pb = FlatButton("打开系统设置")
+            pb.setObjectName("ghost")
+            pb.setCursor(Qt.PointingHandCursor)
+            pb.clicked.connect(self.open_mac_privacy)
+            h.addWidget(pb)
+            rc = FlatButton("重新检测")
+            rc.setObjectName("ghost")
+            rc.setCursor(Qt.PointingHandCursor)
+            rc.clicked.connect(self.refresh_mac_permissions)
+            h.addWidget(rc)
+            QTimer.singleShot(500, self.refresh_mac_permissions)
 
         _, h = self._setting_row(cl, "重置配对码", "已配对的手机需要重新输入新配对码")
         rb = FlatButton("重置")
@@ -2682,8 +2840,10 @@ class MainWindow(QMainWindow):
 
         _, h = self._setting_row(
             cl, "防火墙",
+            "打开 macOS 系统防火墙设置，确认允许 PocketDesk 传入连接"
+            if IS_MAC else
             "按程序放行入站规则（TCP/UDP、任意端口），换端口后无需重新放行；执行时需管理员权限")
-        fw = FlatButton("放行端口")
+        fw = FlatButton("打开设置" if IS_MAC else "放行端口")
         fw.setObjectName("ghost")
         fw.setCursor(Qt.PointingHandCursor)
         fw.clicked.connect(self.firewall)
@@ -2693,7 +2853,8 @@ class MainWindow(QMainWindow):
             cl, "软件更新",
             f"当前 v{app_version_short()}。"
             + ("本地构建的测试版（BETA），非正式发布包。" if srv.IS_BETA else "")
-            + ("启动时自动检查新版本，确认后自动下载并替换重启（安装版）" if IS_INSTALLED
+            + ("下载 macOS 安装镜像（dmg）并打开，拖入「应用程序」完成升级" if IS_MAC
+               else "启动时自动检查新版本，确认后自动下载并替换重启（安装版）" if IS_INSTALLED
                else "免安装版：检查到新版本后会跳转发布页手动下载覆盖"))
         up = FlatButton("检查更新")
         up.setObjectName("ghost")
@@ -3330,6 +3491,36 @@ class MainWindow(QMainWindow):
         Toast(self, "已开启开机自动启动" if on else "已关闭开机自动启动").popup()
         self.refresh()
 
+    def open_mac_privacy(self) -> None:
+        """打开 macOS「隐私与安全性」设置，集中授权辅助功能与屏幕录制。"""
+        if not IS_MAC:
+            return
+        subprocess.Popen(
+            ["open", "x-apple.systempreferences:com.apple.preference.security?Privacy"],
+            shell=False)
+
+    def refresh_mac_permissions(self) -> None:
+        """刷新 macOS 权限状态提示（在后台抓屏避免阻塞 UI）。"""
+        if not IS_MAC or not hasattr(self, "mac_perm_label"):
+            return
+
+        def _check() -> None:
+            import input_ctl
+            import screen
+            acc = input_ctl.accessibility_trusted()
+            scr = screen.screen_recording_granted()
+            text = (f"辅助功能：{'已授权' if acc else '未授权'} · "
+                    f"屏幕录制：{'已授权' if scr else '未授权'}")
+            color = "#4ade80" if acc and scr else "#fbbf24"
+            QTimer.singleShot(0, lambda: self._apply_mac_perm_label(text, color))
+
+        threading.Thread(target=_check, daemon=True).start()
+
+    def _apply_mac_perm_label(self, text: str, color: str) -> None:
+        if hasattr(self, "mac_perm_label"):
+            self.mac_perm_label.setText(text)
+            self.mac_perm_label.setStyleSheet(f"color:{color};font-size:12px;")
+
     def open_save_dir(self) -> None:
         """点击存储路径：在资源管理器中打开对应目录（不存在则先创建）。"""
         path = str(self.api.config.get("save_dir") or "").strip()
@@ -3337,7 +3528,10 @@ class MainWindow(QMainWindow):
             return
         try:
             Path(path).mkdir(parents=True, exist_ok=True)
-            os.startfile(path)  # noqa: S606 - Windows 资源管理器打开目录
+            if IS_MAC:
+                subprocess.Popen(["open", path], shell=False)
+            else:
+                os.startfile(path)  # noqa: S606 - Windows 资源管理器打开目录
         except Exception as exc:
             srv.log(f"!! 打开目录失败: {exc}")
 
@@ -3641,8 +3835,34 @@ class MainWindow(QMainWindow):
         self.last_logs = len(logs)
 
 
+_INSTANCE_LOCK_FH = None  # macOS flock 句柄，需伴随进程存活
+
+
 def _acquire_single_instance(wake: bool = True) -> bool:
-    """Windows 命名互斥体防重复启动；已有实例时唤起其窗口并返回 False。"""
+    """Windows 命名互斥体 / macOS 文件锁防重复启动；已有实例时唤起其窗口并返回 False。"""
+    if IS_MAC:
+        global _INSTANCE_LOCK_FH
+        import fcntl
+        lock_path = Path.home() / ".pocketdesk" / "single_instance.lock"
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        fh = open(lock_path, "w")
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            fh.close()
+            if wake:
+                try:
+                    sock = QLocalSocket()
+                    sock.connectToServer("PocketDesk_SingleInstance")
+                    if sock.waitForConnected(500):
+                        sock.writeData(b"wake")
+                        sock.waitForBytesWritten(500)
+                    sock.disconnectFromServer()
+                except Exception:
+                    pass
+            return False
+        _INSTANCE_LOCK_FH = fh
+        return True
     if sys.platform != "win32":
         return True
     import ctypes
@@ -3688,7 +3908,8 @@ def main() -> None:
                 None, "PocketDesk",
                 "旧版本还没有完全退出（可能有正在进行的传输）。\n"
                 "请等十几秒后重新打开 PocketDesk；若一直打不开，"
-                "在任务管理器里结束 PocketDesk 进程再启动。")
+                + ("在「活动监视器」里结束 PocketDesk 进程再启动。" if IS_MAC
+                 else "在任务管理器里结束 PocketDesk 进程再启动。"))
             return
         srv.log("已有 PocketDesk 在运行，本窗口已唤起原窗口")
         return
@@ -3697,7 +3918,7 @@ def main() -> None:
         _ulog(f"updated build started v{srv.APP_VERSION} pid={os.getpid()}")
     api = Api()
     app = QApplication(sys.argv)
-    app.setFont(QFont("Microsoft YaHei UI", 10))
+    app.setFont(QFont("PingFang SC" if IS_MAC else "Microsoft YaHei UI", 10))
     win = MainWindow(api)
     if boot:
         win.showMinimized()

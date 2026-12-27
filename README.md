@@ -1,6 +1,6 @@
 # PocketDesk · 掌中桌面
 
-用手机控制电脑。电脑端是深色卡片风格的桌面软件（PySide6 / PySide2 双兼容，支持 Win7~Win11），手机端是真正可安装的 APK（Android WebView，兼容 Android 5.0+）；两端通过同一 Wi‑Fi 局域网直连，**不经过任何外部服务器**。
+用手机控制电脑。电脑端是深色卡片风格的桌面软件（PySide6 / PySide2 双兼容，支持 Win7~Win11 与 macOS 11+），手机端是真正可安装的 APK（Android WebView，兼容 Android 5.0+）；两端通过同一 Wi‑Fi 局域网直连，**不经过任何外部服务器**。
 
 ## 界面预览
 
@@ -37,12 +37,13 @@
 - **手机互传**（AirDrop 风格）：「我的」页进入互传，进入即雷达扫描发现同一 Wi‑Fi 下其他 PocketDesk 手机；点选设备后可投送**文本**或**文件**，对方弹卡片确认接收。文本在对方屏幕以文本框显示并可一键复制到剪贴板；文件保存到「下载/PocketDesk」。「历史」页以三行卡片记录所有接收内容（类型图标 + 文件名/文本摘要、类型·大小、时间·来源），支持单个删除与长按多选批量删除（文件同步删除）（不依赖电脑或外部服务器）
 - **安全**：6 位配对码 + 随机令牌鉴权，错误尝试限流；同一设备重复连接自动去重；手机端和电脑端都能紧急停止；电脑端可查看在线设备并强制断开
 - **局域网自动发现**：UDP 广播发现电脑，无需手动输入地址（也可扫码/手动添加）。电脑有多张网卡时（如以太网 + Wi‑Fi 分属不同网段），应答会按请求方所在 /24 网段重排，手机端也按自身网段优先，避免默认选中连不上的那张网卡
-- **应用内更新**：安装版电脑端与手机 App 都支持检查更新并展示更新日志，一键下载升级；免安装版引导到发布页手动下载；更新源为 GitHub Releases
-- **开机自启动（可配置）**：电脑端设置页或安装向导可开启「开机自动启动」，登录 Windows 后自动运行并开启服务（窗口最小化到任务栏）；写入当前用户启动项，无需管理员权限
+- **应用内更新**：安装版电脑端与手机 App 都支持检查更新并展示更新日志，一键下载升级；免安装版引导到发布页手动下载；macOS 下载 `.dmg` 并打开，拖入「应用程序」完成升级；更新源为 GitHub Releases
+- **开机自启动（可配置）**：电脑端设置页或安装向导可开启「开机自动启动」，登录系统后自动运行并开启服务（窗口最小化）；Windows 写当前用户 `Run` 启动项、macOS 写 `~/Library/LaunchAgents`，均无需管理员权限；升级/移动后自动修正路径
+- **macOS 原生支持**：同一套代码按平台切换后端——输入注入用 Quartz `CGEvent`（中文/emoji 走 Unicode 事件）、抓屏用系统 `screencapture`（Retina 屏缩回点坐标保证点击 1:1）、开机自启用 LaunchAgent、单实例用文件锁 + 本地 IPC；首次使用按设置页提示授予「辅助功能」与「屏幕录制」权限
 
 ## 下载安装
 
-到 [Releases](https://github.com/jycao2/pocketdesk/releases) 下载对应安装包（每次发布 7 个包，版本号一致）：
+到 [Releases](https://github.com/jycao2/pocketdesk/releases) 下载对应安装包（每次发布 8 个包，版本号一致）：
 
 | 包 | 文件 | 系统要求 | 说明 |
 |---|---|---|---|
@@ -52,12 +53,14 @@
 | 电脑端 Win7 64 位免安装 | `PocketDesk-v*.*.*-win7-64.exe` | Windows 7 / 8 / 8.1 64 位 | 单文件绿色版 |
 | 电脑端 Win7 32 位安装版 | `PocketDesk-v*.*.*-win7-32-setup.exe` | Windows 7 / 8 / 8.1 32 位（也兼容 64 位系统） | 安装版，**支持应用内自动更新** |
 | 电脑端 Win7 32 位免安装 | `PocketDesk-v*.*.*-win7-32.exe` | Windows 7 / 8 / 8.1 32 位（也兼容 64 位系统） | 单文件绿色版 |
+| 电脑端 macOS 版 | `PocketDesk-v*.*.*-macos.dmg` | macOS 11+（Apple Silicon / Intel） | 打开 dmg 拖入「应用程序」；首次打开需按提示授予辅助功能与屏幕录制；更新时下载 dmg 并打开，拖入覆盖即可 |
 | 手机端 | `PocketDesk-v*.*.*-android.apk` | Android 5.0+ | 安装时允许「未知来源」即可 |
 
 > Win7/8 包基于 Qt 5（PySide2）构建；Win10 及以上请优先使用 `win64` 包（Qt 6，性能与渲染更好）。
-> 「应用内自动更新」只在**安装版**可用：安装版启动时自动检查新版本，确认后自动下载并替换重启；免安装版为避免自替换受中文路径/杀软干扰，只提供「检查更新 → 打开发布页」手动下载。
+> macOS 版未做 Apple 公证，首次打开若提示无法验证开发者，请右键 App → 打开 → 仍要打开。
+> 「应用内自动更新」只在 Windows **安装版**可用：安装版启动时自动检查新版本，确认后自动下载并替换重启；免安装版为避免自替换受中文路径/杀软干扰，只提供「检查更新 → 打开发布页」手动下载；macOS 下载 dmg 并打开，由用户拖入「应用程序」（不做运行中 .app 自替换）。
 
-**更新方式**：**安装版**电脑端启动时自动检查新版本（设置页也可手动「检查更新」），弹窗内直接展示更新日志，确认后自动下载并替换重启；**免安装版**检查到新版本后跳转发布页手动下载覆盖（不自替换，避免中文路径/杀软干扰）。手机 App 启动时自动检查新版本、「我的」页点版本号可手动检查，新版本 APK 直接从 GitHub Releases 下载安装（不依赖电脑在线）。
+**更新方式**：**安装版**电脑端启动时自动检查新版本（设置页也可手动「检查更新」），弹窗内直接展示更新日志，确认后自动下载并替换重启；**免安装版**检查到新版本后跳转发布页手动下载覆盖（不自替换，避免中文路径/杀软干扰）；**macOS** 下载 dmg 到「下载」并自动打开，拖入「应用程序」覆盖。手机 App 启动时自动检查新版本、「我的」页点版本号可手动检查，新版本 APK 直接从 GitHub Releases 下载安装（不依赖电脑在线）。
 
 每次发布的更新内容维护在 [CHANGELOG.md](CHANGELOG.md)，发布时自动生成 Release 说明，应用内弹窗展示的就是这份内容。Release 正文除更新日志外，还会自动追加一张「安装包说明」表格（左列包名、右列适用的系统 / 用途 / 更新方式），表格模板在 `pc/release_packages.md`，由 CI 在发版时替换版本号后拼接；表格只出现在 Release 页，应用内弹窗会自动过滤掉。
 
@@ -65,7 +68,7 @@
 
 ## 工作原理
 
-- 电脑端：`pc/server/` 用 Python 标准库实现 HTTP/WebSocket 服务（默认端口 `18788`，可在设置中修改；端口被占用且未手动指定过时会自动顺延一个空闲口），`input_ctl.py` 通过 Windows API 注入鼠标键盘，`screen.py` 用 Pillow 抓屏经 JPEG 压缩下发；UDP `8790` 广播用于局域网发现
+- 电脑端：`pc/server/` 用 Python 标准库实现 HTTP/WebSocket 服务（默认端口 `18788`，可在设置中修改；端口被占用且未手动指定过时会自动顺延一个空闲口），`input_ctl.py` 在 Windows 用 user32 `SendInput`、在 macOS 用 Quartz `CGEvent`（纯 ctypes）注入鼠标键盘，`screen.py` 在 Windows 用 Pillow `ImageGrab`、在 macOS 用系统 `screencapture` 抓屏经 JPEG 压缩下发；UDP `8790` 广播用于局域网发现
 - 手机端：`mobile/web/index.html` 单文件页面由电脑端托管，Android WebView 加载；`MainActivity.java` 承载原生壳（首页设备列表，带在线状态探测 / 我的 / 添加设备 + 底部导航）、扫码、连接预探测、GitHub 检查更新（DownloadManager 下载 → 下载完自动拉起系统安装器）、运行日志（按天落盘 → 保存到手机下载目录并显示路径）、缓存统计与清理、全屏
 - 手机互传：`TransferService.java` 常驻前台服务，UDP `8792` 广播发现同类设备、HTTP `8793` 提供 ping/offer/status/upload 接口（offer 带 `kind=text|file`）；发送方 offer 后轮询 status，接收方弹卡确认后上传；文本存 `SharedPreferences` 接收历史（key `history`），文件落盘并把完整路径写入历史，删除时按路径同步删文件。雷达发现页进入自动扫描，通知栏提醒后台可收
 - 互传的边界处理：**发现**每轮广播 `255.255.255.255` 加各网卡子网广播、每秒重播（丢包可补），UDP/HTTP 循环遇到异常不再永久退出而是自动重建监听，另有 8 秒环回自检看门狗（socket 还在但不收包时主动重建）、Wi‑Fi 变化自动重建，扫描与监听都持组播锁（否则会出现「我能搜到他、他搜不到我」的单向不可见）；扫描结果为空时保留上次发现的设备，不清空列表和已选目标。**接收**用声明长度校验实际收到的字节数，对方中途退出/断网只报失败、不落半截文件；离开应用（回桌面/切走/退出）时未确认的接收请求立即回绝，发送方马上得到「拒绝或已取消」，不用干等 3 分钟，已经开始传输的由前台服务继续收完并发通知。**页面**输入框高度自适应、按钮固定在键盘上方（之前键盘一弹「投送」就被挤出屏幕点不到），扫描结束不清空已选设备；发送结果只在用户还停留在投送页时才回跳。**崩溃与报错**统一写进手机外部私有目录 `logs/pocketdesk-YYYY-MM-DD.log`：按天分段、单文件满 512KB 滚动，最多保留 7 天 / 10 个文件 / 4MB；崩溃后下次启动弹框显示堆栈（可复制、可保存），日常也可在「我的 → 运行日志」看到占用与最近崩溃时间；点「保存到手机」把最近 7 天日志合并成一个 txt 存进手机「下载/PocketDesk」，弹窗直接显示文件名与完整路径（可复制、可直接分享给开发者），也支持清空。**应用内更新**下载完成由广播 + 轮询双通道检测（DownloadManager 广播在部分 ROM 会收不到），前台直接弹安装器、后台发通知并在回到前台时自动续装；安装走 `ACTION_VIEW` + `FileProvider`，并对安装器包名显式 `grantUriPermission`——小米等国产 ROM 的安装器在独立进程里读文件，不显式授权会表现为「下载完不弹安装界面」，会话安装（PackageInstaller）作为兜底
@@ -117,6 +120,13 @@ Android 端需要 Android SDK / Gradle：
 python mobile/build_apk.py  # 调用本机 Gradle 构建产出 PocketDesk-beta.apk
 ```
 
+macOS 包需在 Mac 上（Python 3.12 + PySide6 + Pillow + PyInstaller；`iconutil`/`hdiutil`/`codesign` 系统自带）：
+
+```bash
+pip install PySide6 Pillow PyInstaller
+python3 pc/build_mac.py     # 产出 dist/PocketDesk.app 与 dist/PocketDesk-v<版本>-macos.dmg
+```
+
 > 本地构建是 **beta 测试包**：版本名带 `-beta`（如 `1.0.43-beta`），首页标题与「我的」页显示 BETA 角标。
 > CI 发布构建（`PD_RELEASE=1`）产出 `PocketDesk.apk`，版本名与界面文案都和原来完全一致，不带任何 beta 标记。
 
@@ -146,7 +156,7 @@ python pc/server/main.py --reset-pair       # 重置配对码
 | [接口与协议参考手册](docs/接口与协议参考手册.md) | 要改/调接口，需要端口、HTTP API、WebSocket 指令、互传协议的精确参数 |
 | [新手上手指南](docs/新手上手指南.md) | 第一次接手：环境准备、源码启动、改动定位、打包发版 |
 | [故障排查手册](docs/故障排查手册.md) | 遇到诡异问题：按症状查原因、诊断步骤与修复 |
-| [发版 Runbook](docs/发版 Runbook.md) | 要发版：发版前检查、7 包验签、发布后抽查、回滚预案 |
+| [发版 Runbook](docs/发版 Runbook.md) | 要发版：发版前检查、8 包验签、发布后抽查、回滚预案 |
 | [回归验收清单](docs/回归验收清单.md) | 发版前 / 大改动后的人工验收用例 |
 | [UI-交互设计规范](docs/UI-交互设计规范.md) | 改界面：两端配色、弹窗、组件与交互约定 |
 
@@ -159,15 +169,16 @@ pocketdesk/
 ├── pc/                        电脑端
 │   ├── pc_app.py              GUI（卡片式界面，PySide6/PySide2 双兼容）
 │   ├── qt.py                  Qt 绑定兼容层（PySide6 优先，回退 PySide2 支持 Win7）
-│   ├── build_pc.py            PyInstaller 打包脚本（VERSION 自动递增）
+│   ├── build_pc.py            Windows PyInstaller 打包脚本（VERSION 自动递增）
+│   ├── build_mac.py           macOS 打包脚本（.app → ad-hoc 签名 → .dmg，需在 Mac 运行）
 │   ├── installer.iss          Inno Setup 安装包脚本（安装版带 installed.flag 启用热更新）
 │   ├── installed.flag         安装版标记（仅由安装包写入 exe 同目录）
 │   ├── allow_firewall.bat     防火墙放行脚本（exe 内置资源）
 │   ├── app.ico                软件图标
 │   └── server/
 │       ├── main.py            HTTP/WebSocket 服务、UDP 发现、鉴权
-│       ├── input_ctl.py       鼠标键盘注入（Windows API）
-│       └── screen.py          截屏与分辨率缩放
+│       ├── input_ctl.py       鼠标键盘注入（Windows user32 / macOS Quartz CGEvent）
+│       └── screen.py          截屏与分辨率缩放（Windows ImageGrab / macOS screencapture）
 ├── mobile/                    手机端
 │   ├── web/index.html         手机页面（PC 服务端托管，WebView 加载）
 │   ├── android/               Android 工程（Java + WebView + 扫码，minSdk 21）
@@ -192,8 +203,11 @@ pocketdesk/
 - **升级时提示「安装失败(-7) / 与已安装应用签名不同」**：v1.0.44 及更早的安装包用的是构建时临时生成的调试签名，每个版本签名都不一样，系统因此拒绝覆盖安装。从 **v1.0.45** 起改用固定签名，**卸载旧版后装一次 v1.0.45**，之后的应用内升级就能正常覆盖（只需这一次）
 - **手机端怎么把日志发出来**：App 内「我的 → 运行日志」会显示当前占用与最近崩溃时间，点「保存到手机」把最近 7 天日志合并成一个 txt 存到手机「下载/PocketDesk」（Android 10+ 走 MediaStore，不需要存储权限），弹窗里会显示文件名和完整路径，可复制路径或直接分享给开发者；也可以直接用数据线取 `Android/data/com.pocketdesk.app/files/logs/`
 - **公网屏幕帧率低 / 画面滞后**：公网每帧要付一次网络往返，新版已取消固定空等并按实测耗时自动降画质/分辨率（公网默认 720p / 50% 缩放）；想更流畅可在全屏右上角切 480p、屏幕页切 50%，右下角时间旁会显示实时 fps
-- **设置保存在哪**：`~/.pocketdesk/gui.json`；配对凭据在 `~/.pocketdesk/secret.json`；开机自启项在注册表 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`（值名 `PocketDesk`）
-- **开机自启没反应**：确认设置页「开机自动启动」为开；安全软件可能拦截启动项；或直接运行 `"<安装目录>\PocketDesk.exe" --boot` 自检（应最小化到任务栏并自动起服务）。软件内开关与安装向导勾选项读写同一个注册表值
+- **设置保存在哪**：`~/.pocketdesk/gui.json`；配对凭据在 `~/.pocketdesk/secret.json`；开机自启项 Windows 在注册表 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`（值名 `PocketDesk`），macOS 在 `~/Library/LaunchAgents/com.pocketdesk.app.plist`
+- **开机自启没反应**：确认设置页「开机自动启动」为开；安全软件可能拦截启动项；或直接运行 `"<安装目录>\PocketDesk.exe" --boot`（macOS：`/Applications/PocketDesk.app/Contents/MacOS/PocketDesk --boot`）自检（应最小化并自动起服务）。Windows 软件内开关与安装向导勾选项读写同一个注册表值
+- **macOS 首次打开提示无法验证开发者**：未做 Apple 公证，右键 App → 打开 → 仍要打开；若提示已损坏，执行 `xattr -dr com.apple.quarantine /Applications/PocketDesk.app` 后再打开
+- **macOS 手机点不动 / 看不到画面**：到 系统设置 → 隐私与安全性，分别给 PocketDesk 打开「辅助功能」（注入键鼠）和「屏幕录制」（抓屏）；源码运行则给终端授权。授权后重启 PocketDesk；设置页可查看两项授权状态并一键打开系统设置
+- **macOS 首次连接没反应**：系统会弹「允许传入网络连接」，点「允许」；误点拒绝可在 系统设置 → 网络 → 防火墙 放行
 
 ## 安全说明
 

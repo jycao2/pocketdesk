@@ -1,12 +1,13 @@
 name: Release
 
-# 推送 v* 标签触发发布：共 7 个包（安装版三个架构都有，装完即可用应用内热更新）
+# 推送 v* 标签触发发布：共 8 个包（安装版三个架构都有，装完即可用应用内热更新）
 #   - PocketDesk-vX-win64.exe            Windows 10/11 64 位免安装版（Python 3.12 + PySide6/Qt6）
 #   - PocketDesk-vX-win64-setup.exe      Windows 10/11 64 位安装版（Inno Setup）
 #   - PocketDesk-vX-win7-64.exe          Windows 7/8/8.1 64 位免安装版（Python 3.8 + PySide2/Qt5）
 #   - PocketDesk-vX-win7-64-setup.exe    Windows 7/8/8.1 64 位安装版（Inno Setup）
 #   - PocketDesk-vX-win7-32.exe          Windows 7/8/8.1 32 位免安装版（Python 3.8 x86 + PySide2/Qt5）
 #   - PocketDesk-vX-win7-32-setup.exe    Windows 7/8/8.1 32 位安装版（Inno Setup）
+#   - PocketDesk-vX-macos.dmg            macOS 11+ .app 镜像（Python 3.12 + PySide6）
 #   - PocketDesk-vX-android.apk          Android 5.0+（minSdk 21）
 on:
   push:
@@ -296,9 +297,34 @@ jobs:
           path: PocketDesk-*-android.apk
           retention-days: 5
 
+  build-macos:
+    runs-on: macos-latest
+    needs: [verify-version]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install dependencies
+        run: python -m pip install --upgrade pip && python -m pip install PySide6 Pillow PyInstaller
+      - name: Build macOS app and dmg
+        env:
+          PD_SKIP_BUMP: '1'
+          PD_RELEASE: '1'
+        run: python pc/build_mac.py
+      - name: Rename artifact
+        run: |
+          v=$(tr -d '[:space:]' < VERSION)
+          echo "artifact: PocketDesk-v$v-macos.dmg"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-dmg
+          path: dist/PocketDesk-v*-macos.dmg
+          retention-days: 5
+
   release:
     name: Create GitHub Release
-    needs: [build-pc-win64, build-pc-win7-64, build-pc-win7-32, build-android]
+    needs: [build-pc-win64, build-pc-win7-64, build-pc-win7-32, build-android, build-macos]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -368,10 +394,10 @@ jobs:
           tag="${GITHUB_REF_NAME}"
           n=$(gh release view "$tag" --json assets --jq '.assets|length')
           echo "assets on release: $n"
-          if [ "$n" -lt 7 ]; then
-            echo "::error::资产不完整（$n/7），保持草稿状态不发布，避免客户端下载 404"
+          if [ "$n" -lt 8 ]; then
+            echo "::error::资产不完整（$n/8），保持草稿状态不发布，避免客户端下载 404"
             exit 1
           fi
-          # 7 个包全部就位后才转为正式版本，此时才进入 latest / atom / Releases 页
+          # 8 个包全部就位后才转为正式版本，此时才进入 latest / atom / Releases 页
           gh release edit "$tag" --draft=false --latest
           echo "published $tag"

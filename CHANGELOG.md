@@ -20,6 +20,25 @@
 
 ---
 
+## v1.0.51 — 2026-12-28
+
+### 新功能
+
+- **新增 macOS 支持**：电脑端现在可运行在 macOS 11 及以上（Apple Silicon 与 Intel 均支持）。手机端配对、屏幕画面、点击拖拽、中文与 emoji 键盘输入、快捷动作（锁屏、显示桌面、任务视图、截屏、Cmd+Tab、Cmd+Space、活动监视器、关机/睡眠、音量与媒体控制）、文件互传、剪贴板、开机自启全部可用；发布包新增 `PocketDesk-v<版本>-macos.dmg`，拖入「应用程序」即可使用
+- **首次使用权限引导**：设置页新增「辅助功能 / 屏幕录制」状态检查，可一键打开「系统设置 → 隐私与安全性」授权并重新检测；授权后无需重启即可生效
+- **macOS 开机自启与单实例**：开关写入当前用户的 LaunchAgent（`~/Library/LaunchAgents/com.pocketdesk.app.plist`），应用升级或移动位置后自动修正路径、关闭时自动清理；重复启动只保留一个实例，再次打开会唤起已有窗口
+- **macOS 应用内更新**：检查到新版本后把 dmg 下载到「下载」并自动打开，拖入「应用程序」覆盖即可升级
+
+### 改进
+
+- **快捷动作识别平台**：`/api/info` 新增 `platform` 字段（Windows 为 `win32`，macOS 为 `darwin`），便于诊断与按平台显示快捷键
+- **macOS 桌面适配**：界面使用 PingFang SC 字体、应用图标使用系统 icns、Retina 屏下抓屏与点击严格 1:1、支持多显示器拼接坐标；剪贴板走 `pbcopy`，已安装应用扫描 `/Applications` 与 `~/Applications`
+- **发布流水线**：CI 新增 `macos-latest` 构建任务（PyInstaller 打 `.app` + `hdiutil` 打 dmg），发布资产校验由 7 个提升到 8 个
+
+macOS 包为 ad-hoc 签名、未经 Apple 公证，首次打开需在「访达」中右键选择「打开」；Windows 端行为与上一版一致。
+
+---
+
 ## v1.0.50 — 2026-12-23
 
 ### 改进

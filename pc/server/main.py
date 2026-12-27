@@ -24,6 +24,8 @@ import urllib.request
 from input_ctl import enable_dpi_awareness
 from screen import capture as capture_screen
 
+IS_MAC = sys.platform == "darwin"
+
 ROOT = Path(__file__).resolve().parent.parent          # pc/
 PROJECT = ROOT.parent                                   # 仓库根目录
 # 手机端页面在 mobile/web；PyInstaller 打包后位于 _MEIPASS/web
@@ -488,12 +490,16 @@ def _ws_read(sock: socket.socket) -> tuple[int, str] | None:
 class Controller:
     """把手机发来的 JSON 指令翻译成本机输入动作。"""
 
-    SAFE_COMMANDS = {
-        "notepad": "notepad.exe",
-        "explorer": "explorer.exe",
-        "calc": "calc.exe",
-        "writepad": "write.exe",
-    }
+    SAFE_COMMANDS = (
+        {"notepad": ["open", "-a", "TextEdit"],
+         "explorer": ["open", "-a", "Finder"],
+         "calc": ["open", "-a", "Calculator"]}
+        if IS_MAC else
+        {"notepad": "notepad.exe",
+         "explorer": "explorer.exe",
+         "calc": "calc.exe",
+         "writepad": "write.exe"}
+    )
 
     def __init__(self, dry_run: bool = False, quality: int = 72,
                  max_scale: float = 1.0,
@@ -522,11 +528,15 @@ class Controller:
     # ---------- 自定义程序：去重 + 图标 ----------
     @staticmethod
     def _app_is_running(path: str) -> bool:
-        """检查指定程序是否已在运行（按 exe 名匹配进程），已运行则不重复启动。"""
+        """检查指定程序是否已在运行（按程序名匹配进程），已运行则不重复启动。"""
         try:
             exe = Path(path).name
             if not exe:
                 return False
+            if IS_MAC:
+                r = subprocess.run(
+                    ["pgrep", "-fl", exe], capture_output=True, timeout=4)
+                return r.returncode == 0 and bool(r.stdout.strip())
             r = subprocess.run(
                 ["tasklist", "/FI", f"IMAGENAME eq {exe}", "/FO", "CSV", "/NH"],
                 capture_output=True, timeout=4,
@@ -539,9 +549,9 @@ class Controller:
             return False  # 检查失败时保守启动，避免程序打不开
 
     def _load_app_icons(self) -> None:
-        """后台提取各程序 exe 的图标，转 PNG base64 data URL 缓存。
-        用 -EncodedCommand 传脚本（路径含中文/反斜杠，避免 -Command 的参数解析问题）。
-        """
+        """后台提取各程序图标，转 PNG base64 data URL 缓存（Windows 专用）。"""
+        if IS_MAC:
+            return  # macOS 应用图标由 GUI 通过 NSWorkspace/文件图标提供，不做 PowerShell 提取
         for name, path in list(self.custom_apps.items()):
             if Path(path).is_dir():
                 continue
@@ -761,25 +771,63 @@ class Controller:
         if self.dry_run:
             return
         import input_ctl
-        actions = {
-            "lock": lambda: input_ctl.combo(["WIN", "L"]),
-            "desktop": lambda: input_ctl.combo(["WIN", "D"]),
-            "taskview": lambda: input_ctl.combo(["WIN", "TAB"]),
-            "taskmgr": lambda: input_ctl.combo(["CTRL", "SHIFT", "ESC"]),
-            "screenshot": lambda: input_ctl.tap_key("PRINTSCREEN"),
-            "mute": lambda: input_ctl.tap_key("VOLMUTE"),
-            "volup": lambda: input_ctl.tap_key("VOLUP"),
-            "voldown": lambda: input_ctl.tap_key("VOLDOWN"),
-            "playpause": lambda: input_ctl.tap_key("PLAYPAUSE"),
-            "next": lambda: input_ctl.tap_key("MEDIANEXT"),
-            "prev": lambda: input_ctl.tap_key("MEDIAPREV"),
-            "alt_tab": lambda: input_ctl.combo(["ALT", "TAB"]),
-            "search": lambda: input_ctl.combo(["WIN", "S"]),
-            # 关机 / 休眠会让手机立刻断连，手机端已做二次确认后才下发
-            "shutdown": lambda: self._power("关机", ["shutdown", "/s", "/t", "0"]),
-            "sleep": lambda: self._power(
-                "休眠", ["rundll32.exe", "powrprof.dll,SetSuspendState", "0,1,0"]),
-        }
+        if IS_MAC:
+            def _osascript(script: str) -> None:
+                subprocess.Popen(
+                    ["osascript", "-e", script], shell=False,
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL, start_new_session=True)
+
+            actions = {
+                "lock": lambda: _osascript(
+                    'tell application "System Events" to keystroke "q" '
+                    'using {control down, command down}'),
+                "desktop": lambda: _osascript(
+                    'tell application "System Events" to key code 103'),
+                "taskview": lambda: input_ctl.combo(["CTRL", "UP"]),
+                "taskmgr": lambda: subprocess.Popen(
+                    ["open", "-a", "Activity Monitor"], shell=False),
+                "screenshot": lambda: subprocess.Popen(
+                    ["screencapture", "-x", str(
+                        Path.home() / "Desktop" /
+                        f"PocketDesk-{time.strftime('%Y%m%d-%H%M%S')}.png")],
+                    shell=False),
+                "mute": lambda: input_ctl.tap_key("VOLMUTE"),
+                "volup": lambda: input_ctl.tap_key("VOLUP"),
+                "voldown": lambda: input_ctl.tap_key("VOLDOWN"),
+                "playpause": lambda: input_ctl.tap_key("PLAYPAUSE"),
+                "next": lambda: input_ctl.tap_key("MEDIANEXT"),
+                "prev": lambda: input_ctl.tap_key("MEDIAPREV"),
+                "alt_tab": lambda: input_ctl.combo(["CMD", "TAB"]),
+                "search": lambda: input_ctl.combo(["CMD", "SPACE"]),
+                # 关机 / 休眠会让手机立刻断连，手机端已做二次确认后才下发
+                "shutdown": lambda: self._power(
+                    "关机", ["osascript", "-e",
+                             'tell application "System Events" to shut down']),
+                "sleep": lambda: self._power(
+                    "休眠", ["osascript", "-e",
+                             'tell application "System Events" to sleep']),
+            }
+        else:
+            actions = {
+                "lock": lambda: input_ctl.combo(["WIN", "L"]),
+                "desktop": lambda: input_ctl.combo(["WIN", "D"]),
+                "taskview": lambda: input_ctl.combo(["WIN", "TAB"]),
+                "taskmgr": lambda: input_ctl.combo(["CTRL", "SHIFT", "ESC"]),
+                "screenshot": lambda: input_ctl.tap_key("PRINTSCREEN"),
+                "mute": lambda: input_ctl.tap_key("VOLMUTE"),
+                "volup": lambda: input_ctl.tap_key("VOLUP"),
+                "voldown": lambda: input_ctl.tap_key("VOLDOWN"),
+                "playpause": lambda: input_ctl.tap_key("PLAYPAUSE"),
+                "next": lambda: input_ctl.tap_key("MEDIANEXT"),
+                "prev": lambda: input_ctl.tap_key("MEDIAPREV"),
+                "alt_tab": lambda: input_ctl.combo(["ALT", "TAB"]),
+                "search": lambda: input_ctl.combo(["WIN", "S"]),
+                # 关机 / 休眠会让手机立刻断连，手机端已做二次确认后才下发
+                "shutdown": lambda: self._power("关机", ["shutdown", "/s", "/t", "0"]),
+                "sleep": lambda: self._power(
+                    "休眠", ["rundll32.exe", "powrprof.dll,SetSuspendState", "0,1,0"]),
+            }
         if name in actions:
             actions[name]()
         elif name.startswith("custom:"):
@@ -791,7 +839,9 @@ class Controller:
                 return
             try:
                 if Path(path).is_dir():
-                    subprocess.Popen(["explorer.exe", path], shell=False)
+                    subprocess.Popen(
+                        ["open", path] if IS_MAC else ["explorer.exe", path],
+                        shell=False)
                     log(f"打开目录: {app_name} -> {path}")
                 elif self._app_is_running(path):
                     log(f"程序已在运行，不重复启动: {app_name} -> {path}")
@@ -884,6 +934,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json({
                 "ok": True, "app": "PocketDesk", "version": APP_VERSION,
                 "pc": socket.gethostname(), "inputEnabled": self.app.controller.enabled,
+                "platform": sys.platform,  # win32 / darwin：手机端可据此显示 Cmd 键等差异
                 "dryRun": self.app.controller.dry_run,
                 "saveDir": str(self.app.save_dir),
                 # 自定义程序列表给手机端动态渲染按钮，只传名字不传路径；图标为 PNG data URL

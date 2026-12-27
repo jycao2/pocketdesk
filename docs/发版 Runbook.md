@@ -1,6 +1,6 @@
 # PocketDesk 发版 Runbook
 
-> 发版当天照着勾的操作清单。目标是「版本一可见，7 个包必定齐全且签名正确」。
+> 发版当天照着勾的操作清单。目标是「版本一可见，8 个包必定齐全且签名正确」。
 > 随代码维护、随仓库开源（位于 `docs/`）。CI 全流程在 `.github/workflows/release.yml`。
 
 ---
@@ -16,7 +16,7 @@
       CI 按 `## v<版本号>` 精确匹配；写错格式 → Release 正文截取为空。
 - [ ] **版本号三处一致**：
       - 仓库根 `VERSION`（如 `1.0.47`）
-      - `mobile/android/app/build.gradle` 的 `versionCode` / `versionName`（当前 10050 / 1.0.50，发版同步升）
+      - `mobile/android/app/build.gradle` 的 `versionCode` / `versionName`（当前 10051 / 1.0.51，发版同步升）
       - CHANGELOG 顶部版本号
 - [ ] **CI 守卫已满足**：`release.yml` 的 `verify-version` job 会比对 `VERSION` 与 tag，不一致直接失败。
 - [ ] **本地冒烟**：`python tests/smoke_test.py --port 18788`（服务先起）；GUI 离屏测试 `test_copy_btn.py` / `test_fix_dialog.py` 等。
@@ -44,26 +44,29 @@ flowchart LR
     A --> C["build-pc-win7-64"]
     A --> D["build-pc-win7-32"]
     A --> E["build-android<br/>签名指纹校验"]
-    B & C & D & E --> F["release: 建草稿"]
-    F --> G["上传 7 资产"]
-    G --> H{"资产数==7?"}
+    A --> M["build-macos<br/>.app → .dmg"]
+    B & C & D & E & M --> F["release: 建草稿"]
+    F --> G["上传 8 资产"]
+    G --> H{"资产数>=8?"}
     H -->|是| I["转正式 + --latest"]
     H -->|否| J["失败，保持草稿"]
 ```
 
-- **四个构建并行**：PC 三架构 + Android。PC 用 `PD_SKIP_BUMP=1`（不递增版本，以 tag 为准）+ `PD_RELEASE=1`（正式包，无 beta 标记）。
+- **五个构建并行**：PC 三架构 + Android + macOS（`macos-latest`，Python 3.12 + PySide6 + PyInstaller）。PC 用 `PD_SKIP_BUMP=1`（不递增版本，以 tag 为准）+ `PD_RELEASE=1`（正式包，无 beta 标记）。
+- **macOS**：`pc/build_mac.py` → `iconutil` 生成 `app.icns` → PyInstaller `--onedir --windowed --osx-bundle-identifier com.pocketdesk.app` 产出 `dist/PocketDesk.app` → ad-hoc `codesign --force --deep --sign -` → `hdiutil create` 打 `PocketDesk-v<版本>-macos.dmg`。无 Apple 公证，用户首次打开需右键 → 打开。
 - **Android**：从 Secret 还原 keystore 到 `$RUNNER_TEMP`，用环境变量指向它；随后 `apksigner verify --print-certs` 校验 SHA‑256 必须等于 `13a609ed75eb434c37c38464f7ca5a5b3aa1804643d1c1d9239de02e5a465e38`，否则构建失败。
-- **release job**：先 `gh release create --draft` → `gh release upload` 全部资产 → 校验资产数=7 → `gh release edit --draft=false --latest`。草稿阶段不进 `/releases/latest` 与 `releases.atom`，客户端看不到半成品。
+- **release job**：先 `gh release create --draft` → `gh release upload` 全部资产 → 校验资产数≥8 → `gh release edit --draft=false --latest`。草稿阶段不进 `/releases/latest` 与 `releases.atom`，客户端看不到半成品。
 - **一个仓库只留一个 latest**：`gh release edit --latest` 会把本版设为最新。
 
 ---
 
 ## 3. 发布后抽查（转正式后 15 分钟内）
 
-- [ ] **Release 页**：7 个资产齐全，文件名版本号一致，正文含更新日志 + 安装包说明表格（`pc/release_packages.md` 模板由 CI 替换版本号后拼接）。
+- [ ] **Release 页**：8 个资产齐全，文件名版本号一致，正文含更新日志 + 安装包说明表格（`pc/release_packages.md` 模板由 CI 替换版本号后拼接）。
 - [ ] **应用内更新不提前弹**：用一个旧版客户端检查更新，确认看到的是本版且资产能下载（不是 404）。
 - [ ] **APK 验签**：下载 Release 里的 APK 跑 `apksigner verify --print-certs`，指纹与上面一致；装机覆盖旧版能成功（不报 -7）。
 - [ ] **PC 安装包**：至少装一个架构（win64 安装版），确认自更新链路 `update.log` 正常、界面无 BETA 标记。
+- [ ] **macOS 包**：下载 `PocketDesk-v<版本>-macos.dmg`，挂载后把 PocketDesk.app 拖入「应用程序」，首次打开按提示授权辅助功能与屏幕录制；确认能配对、能看到画面、能点准、开关开机自启写 `~/Library/LaunchAgents/com.pocketdesk.app.plist`；有旧版时在应用内检查更新能下载并打开新 dmg。
 - [ ] **版本号**：App「我的」页 / PC「关于」显示正确版本，无 `-beta` 后缀。
 
 ---
@@ -105,7 +108,7 @@ flowchart LR
 | Android 版本 | `build.gradle` 的 `versionCode`/`versionName` | 发版手动升 |
 | 渠道 | `PD_RELEASE=1` → release；否则 beta | 临时 `channel.txt` 打进包内，不落仓库 |
 | beta 标记 | 本地包版本名 `-beta` + BETA 角标 | CI 正式包无标记 |
-| 7 个包 | win64 / win7-64 / win7-32 各安装版+免安装版 + Android APK | 安装版才自更新，免安装版引导手动下载 |
+| 8 个包 | win64 / win7-64 / win7-32 各安装版+免安装版 + macOS dmg + Android APK | Windows 安装版才自更新，免安装版引导手动下载，macOS 拖入「应用程序」升级 |
 
 ---
 
@@ -121,8 +124,9 @@ flowchart LR
 触发：
   □ git tag vX.Y.Z && git push origin vX.Y.Z
 CI 后：
-  □ Release 7 资产齐全、正文正确
+  □ Release 8 资产齐全、正文正确
   □ APK 验签指纹 13a609ed…e38
+  □ macOS dmg 可挂载、能拖入应用程序打开
   □ 装一个安装版验自更新、无 BETA
   □ 旧客户端检查更新不报 404
 出问题：
