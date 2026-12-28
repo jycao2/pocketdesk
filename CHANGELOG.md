@@ -20,6 +20,21 @@
 
 ---
 
+## v1.0.52 — 2026-12-28
+
+### 修复
+
+- **macOS 首页「二维码组件缺失」**：`build-macos` 打包环境漏装 `qrcode`，导致首页只显示「二维码组件缺失 / 请直接复制地址连接」占位图。现已在 CI 依赖中补上 `qrcode`，并在 `build_mac.py` 加 `--hidden-import qrcode` 确保打进 `.app`，配对二维码恢复正常
+- **macOS Dock / 访达显示默认图标**：打包脚本只把 `app.icns` 用 `--add-data` 放进包内，却没传给 PyInstaller `--icon`，导致 `.app` 的图标一直是默认图标。现已补 `--icon app.icns`，Dock、访达与窗口内图标统一为 PocketDesk 图标（若 Dock 仍显示旧图标，完全退出后重开或执行 `killall Dock`）
+- **macOS 点击可能落到错误位置**：`CGEventCreate(None)` 取不到当前光标时点击会落到 `(0,0)`；现改为回退到最近一次 `move_abs` 的点坐标。同时未授权「辅助功能」时首次收到输入指令会打明确的告警日志，不再静默丢弃
+
+### 改进
+
+- **macOS 首次打开与升级指引更清楚**：因未做 Apple Developer ID 签名与公证，更新弹窗、设置页和文档直接给出 macOS 15+ 在「系统设置 → 隐私与安全性 → 安全性」点「仍要打开」的步骤，并补充更快的 `xattr -dr com.apple.quarantine` 命令；覆盖升级后若点击无效，需在「辅助功能」取消勾选再重新勾选并重启软件
+- **文档与验收清单同步**：7 份开发文档、README 与 macOS 回归用例补齐二维码、图标、Gatekeeper、辅助功能授权的检查项
+
+---
+
 ## v1.0.51 — 2026-12-28
 
 ### 新功能

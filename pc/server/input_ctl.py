@@ -144,6 +144,7 @@ elif IS_MAC:
     _K_CGEVENT_OTHER_MOUSE_DOWN = 8
     _K_CGEVENT_OTHER_MOUSE_UP = 9
     _K_CGSCROLL_EVENT_UNIT_LINE = 1
+    _MAC_LAST_PT = None  # 最近一次 move_abs 的点坐标，供按键/点击兜底
     _MAC_MOUSE_BUTTON = {"left": 0, "right": 1, "middle": 2}
     _MAC_BUTTON_EVENTS = {
         "left": (_K_CGEVENT_LEFT_MOUSE_DOWN, _K_CGEVENT_LEFT_MOUSE_UP),
@@ -296,6 +297,14 @@ def _mac_current_point() -> CGPoint:
         _core_foundation.CFRelease(ev)
 
 
+def _mac_click_point() -> CGPoint:
+    """点击位置：优先当前光标；CGEventCreate(None) 返回 (0,0) 时回退最近一次 move_abs 坐标。"""
+    pt = _mac_current_point()
+    if (pt.x or pt.y) or _MAC_LAST_PT is None:
+        return pt
+    return _MAC_LAST_PT
+
+
 def _mac_unicode_event(ch: str, up: bool) -> int:
     """用 CGEventKeyboardSetUnicodeString 发任意字符（中文/emoji 均可）。"""
     ev = _app_services.CGEventCreateKeyboardEvent(None, 0, up)
@@ -313,9 +322,12 @@ def _mac_unicode_event(ch: str, up: bool) -> int:
 
 def move(dx: int, dy: int) -> None:
     if IS_MAC:
+        global _MAC_LAST_PT
         cur = _mac_current_point()
+        pt = CGPoint(cur.x + dx, cur.y + dy)
+        _MAC_LAST_PT = pt
         ev = _app_services.CGEventCreateMouseEvent(
-            None, _K_CGEVENT_MOUSE_MOVED, CGPoint(cur.x + dx, cur.y + dy), 0)
+            None, _K_CGEVENT_MOUSE_MOVED, pt, 0)
         _mac_post(ev)
         return
     _send(_mouse(MOUSEEVENTF_MOVE, dx, dy))
@@ -324,8 +336,11 @@ def move(dx: int, dy: int) -> None:
 def move_abs(nx: float, ny: float) -> None:
     """nx / ny 为 0~1 的归一化坐标，映射到整个虚拟桌面。"""
     if IS_MAC:
+        global _MAC_LAST_PT
+        pt = _mac_point(nx, ny)
+        _MAC_LAST_PT = pt
         ev = _app_services.CGEventCreateMouseEvent(
-            None, _K_CGEVENT_MOUSE_MOVED, _mac_point(nx, ny), 0)
+            None, _K_CGEVENT_MOUSE_MOVED, pt, 0)
         _mac_post(ev)
         return
     x0, y0, w, h = _screen_geometry()
@@ -347,7 +362,7 @@ def button_down(button: str = "left") -> None:
     if IS_MAC:
         down, _ = _MAC_BUTTON_EVENTS.get(button, _MAC_BUTTON_EVENTS["left"])
         ev = _app_services.CGEventCreateMouseEvent(
-            None, down, _mac_current_point(), _MAC_MOUSE_BUTTON.get(button, 0))
+            None, down, _mac_click_point(), _MAC_MOUSE_BUTTON.get(button, 0))
         _mac_post(ev)
         return
     flags = _BUTTON_FLAGS.get(button, _BUTTON_FLAGS["left"])[0]
@@ -358,7 +373,7 @@ def button_up(button: str = "left") -> None:
     if IS_MAC:
         _, up = _MAC_BUTTON_EVENTS.get(button, _MAC_BUTTON_EVENTS["left"])
         ev = _app_services.CGEventCreateMouseEvent(
-            None, up, _mac_current_point(), _MAC_MOUSE_BUTTON.get(button, 0))
+            None, up, _mac_click_point(), _MAC_MOUSE_BUTTON.get(button, 0))
         _mac_post(ev)
         return
     flags = _BUTTON_FLAGS.get(button, _BUTTON_FLAGS["left"])[1]

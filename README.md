@@ -57,7 +57,7 @@
 | 手机端 | `PocketDesk-v*.*.*-android.apk` | Android 5.0+ | 安装时允许「未知来源」即可 |
 
 > Win7/8 包基于 Qt 5（PySide2）构建；Win10 及以上请优先使用 `win64` 包（Qt 6，性能与渲染更好）。
-> macOS 版未做 Apple 公证，首次打开若提示无法验证开发者，请右键 App → 打开 → 仍要打开。
+> macOS 版未做 Apple Developer ID 签名与公证，首次打开若提示「Apple 无法验证"PocketDesk"是否包含可能危害 Mac 安全的软件」，请按下方常见问题在「系统设置 → 隐私与安全性 → 安全性」点「仍要打开」（macOS 15+ 右键打开通常无效）。
 > 「应用内自动更新」只在 Windows **安装版**可用：安装版启动时自动检查新版本，确认后自动下载并替换重启；免安装版为避免自替换受中文路径/杀软干扰，只提供「检查更新 → 打开发布页」手动下载；macOS 下载 dmg 并打开，由用户拖入「应用程序」（不做运行中 .app 自替换）。
 
 **更新方式**：**安装版**电脑端启动时自动检查新版本（设置页也可手动「检查更新」），弹窗内直接展示更新日志，确认后自动下载并替换重启；**免安装版**检查到新版本后跳转发布页手动下载覆盖（不自替换，避免中文路径/杀软干扰）；**macOS** 下载 dmg 到「下载」并自动打开，拖入「应用程序」覆盖。手机 App 启动时自动检查新版本、「我的」页点版本号可手动检查，新版本 APK 直接从 GitHub Releases 下载安装（不依赖电脑在线）。
@@ -120,10 +120,10 @@ Android 端需要 Android SDK / Gradle：
 python mobile/build_apk.py  # 调用本机 Gradle 构建产出 PocketDesk-beta.apk
 ```
 
-macOS 包需在 Mac 上（Python 3.12 + PySide6 + Pillow + PyInstaller；`iconutil`/`hdiutil`/`codesign` 系统自带）：
+macOS 包需在 Mac 上（Python 3.12 + PySide6 + qrcode + Pillow + PyInstaller；`iconutil`/`hdiutil`/`codesign` 系统自带）：
 
 ```bash
-pip install PySide6 Pillow PyInstaller
+pip install PySide6 qrcode pillow pyinstaller
 python3 pc/build_mac.py     # 产出 dist/PocketDesk.app 与 dist/PocketDesk-v<版本>-macos.dmg
 ```
 
@@ -205,8 +205,9 @@ pocketdesk/
 - **公网屏幕帧率低 / 画面滞后**：公网每帧要付一次网络往返，新版已取消固定空等并按实测耗时自动降画质/分辨率（公网默认 720p / 50% 缩放）；想更流畅可在全屏右上角切 480p、屏幕页切 50%，右下角时间旁会显示实时 fps
 - **设置保存在哪**：`~/.pocketdesk/gui.json`；配对凭据在 `~/.pocketdesk/secret.json`；开机自启项 Windows 在注册表 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`（值名 `PocketDesk`），macOS 在 `~/Library/LaunchAgents/com.pocketdesk.app.plist`
 - **开机自启没反应**：确认设置页「开机自动启动」为开；安全软件可能拦截启动项；或直接运行 `"<安装目录>\PocketDesk.exe" --boot`（macOS：`/Applications/PocketDesk.app/Contents/MacOS/PocketDesk --boot`）自检（应最小化并自动起服务）。Windows 软件内开关与安装向导勾选项读写同一个注册表值
-- **macOS 首次打开提示无法验证开发者**：未做 Apple 公证，右键 App → 打开 → 仍要打开；若提示已损坏，执行 `xattr -dr com.apple.quarantine /Applications/PocketDesk.app` 后再打开
-- **macOS 手机点不动 / 看不到画面**：到 系统设置 → 隐私与安全性，分别给 PocketDesk 打开「辅助功能」（注入键鼠）和「屏幕录制」（抓屏）；源码运行则给终端授权。授权后重启 PocketDesk；设置页可查看两项授权状态并一键打开系统设置
+- **macOS Dock / 访达图标是默认图标**：v1.0.51 的 macOS 打包漏传 `--icon app.icns`，只影响 `.app` 的 Finder/Dock 图标，不影响窗口内图标；重新打包发布后恢复
+- **macOS 首次打开提示「Apple 无法验证"PocketDesk"是否包含可能危害 Mac 安全的软件」**：这是 Gatekeeper 拦截未公证应用，不是病毒。macOS 15+ 右键「打开」通常无效：先双击触发提示点「完成」，再到「系统设置 → 隐私与安全性 → 安全性」找到「已阻止 PocketDesk 以保护你的 Mac」点「仍要打开」（首次尝试打开后约 1 小时内有效，超时重新双击触发），再确认「打开」并输入密码即可；更快的办法是挂载 dmg 前先执行 `xattr -dr com.apple.quarantine ~/Downloads/PocketDesk-v*-macos.dmg`（已拖入应用程序则对 `/Applications/PocketDesk.app` 执行），清掉下载隔离属性后即可直接双击打开；若提示已损坏，同样用此命令处理后再打开
+- **macOS 手机点不动 / 看不到画面**：画面能看但点击没反应，多半是「辅助功能」未授权（CGEvent 注入会被系统静默丢弃）；到 系统设置 → 隐私与安全性 → 辅助功能 勾选 PocketDesk，看不到画面则另外给「屏幕录制」授权。**授权后必须重启 PocketDesk**；ad-hoc 签名的包更新替换后 TCC 授权可能失效，需在辅助功能里取消勾选再重新勾上。源码运行则给终端授权；设置页可查看两项授权状态并一键打开系统设置，服务端日志也会在未授权时给出告警
 - **macOS 首次连接没反应**：系统会弹「允许传入网络连接」，点「允许」；误点拒绝可在 系统设置 → 网络 → 防火墙 放行
 
 ## 安全说明

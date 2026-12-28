@@ -61,7 +61,7 @@
 - 弹窗确认走自定义 `RoundDialog` 子类，不用系统原生对话框。
 - **跨平台字体与图标**：QSS 字体栈 `'Microsoft YaHei UI','Segoe UI','PingFang SC','Helvetica Neue',sans-serif`，`main()` 里 Windows 设 `Microsoft YaHei UI`、macOS 设 `PingFang SC`；图标 `app_icon_path()` 在 macOS 优先 `app.icns`、找不到回退 `app.ico`。
 - **macOS 权限行**（设置页，仅 macOS 显示）：一行显示「辅助功能：已授权/未授权 · 屏幕录制：已授权/未授权」（全绿 `#4ade80`，否则黄 `#fbbf24`），配「打开系统设置」「重新检测」两个 `ghost` 按钮；状态检测在后台线程，UI 更新经 `QTimer.singleShot(0, …)` 回主线程。
-- **macOS 更新弹窗**：文案改为「将下载 macOS 安装镜像并打开，拖入『应用程序』即可完成升级」，按钮「下载安装镜像」；下载完成即 `open` dmg 并关闭弹窗，不显示「正在重启」。
+- **macOS 更新弹窗**：文案为「将下载 macOS 安装镜像并打开，拖入『应用程序』完成升级；首次打开若被系统拦截，请在『系统设置 → 隐私与安全性 → 安全性』点『仍要打开』」，按钮「下载安装镜像」；下载完成即 `open` dmg 并关闭弹窗，不显示「正在重启」。因发布包未做 Apple Developer ID 签名与公证，文案必须带上首次放行指引，避免用户卡在 Gatekeeper。
 
 ---
 

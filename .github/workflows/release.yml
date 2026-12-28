@@ -306,7 +306,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install dependencies
-        run: python -m pip install --upgrade pip && python -m pip install PySide6 Pillow PyInstaller
+        run: python -m pip install --upgrade pip && python -m pip install PySide6 qrcode pillow pyinstaller
       - name: Build macOS app and dmg
         env:
           PD_SKIP_BUMP: '1'

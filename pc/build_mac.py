@@ -2,7 +2,7 @@
 """打包 macOS 端：生成 .app bundle 与可拖入「应用程序」的 .dmg。
 
 仅需在 macOS 上运行（GitHub Actions 的 macos-latest job 会自动执行）。
-依赖：Python 3.12 + PySide6 + Pillow + PyInstaller；系统自带 iconutil / hdiutil / codesign。
+依赖：Python 3.12 + PySide6 + qrcode + Pillow + PyInstaller；系统自带 iconutil / hdiutil / codesign。
 """
 from __future__ import annotations
 
@@ -77,12 +77,14 @@ def main() -> None:
             sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean",
             "--onedir", "--windowed", "--name", "PocketDesk",
             "--osx-bundle-identifier", "com.pocketdesk.app",
+            "--icon", str(ICNS if ICNS.is_file() else PNG),  # Finder / Dock 的 .app 图标
             "--add-data", f"{WEB}{os.pathsep}web",
             "--add-data", f"{ICNS if ICNS.is_file() else PNG}{os.pathsep}.",
             "--add-data", f"{PNG}{os.pathsep}.",
             "--add-data", f"{ROOT / 'combo_arrow.png'}{os.pathsep}.",
             "--add-data", f"{PROJECT / 'VERSION'}{os.pathsep}.",
             "--add-data", f"{ch_file}{os.pathsep}.",
+            "--hidden-import", "qrcode",
             "--paths", str(ROOT / "server"),
             "--distpath", str(DIST),
             "--workpath", str(BUILD),
@@ -96,7 +98,7 @@ def main() -> None:
         raise SystemExit(f"未生成 {app}")
 
     # ad-hoc 签名：避免 untrusted binary 被 Gatekeeper 直接拦下；
-    # 未做 Apple Developer 公证，首次打开仍可能需右键 → 打开（README 已说明）
+    # 未做 Apple Developer ID 签名与公证，macOS 15+ 首次打开需在「系统设置 → 隐私与安全性 → 安全性」点「仍要打开」
     if shutil.which("codesign"):
         subprocess.run(["codesign", "--force", "--deep", "--sign", "-", str(app)], check=True)
 

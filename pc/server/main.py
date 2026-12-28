@@ -25,6 +25,7 @@ from input_ctl import enable_dpi_awareness
 from screen import capture as capture_screen
 
 IS_MAC = sys.platform == "darwin"
+_MAC_AX_WARNED = False
 
 ROOT = Path(__file__).resolve().parent.parent          # pc/
 PROJECT = ROOT.parent                                   # 仓库根目录
@@ -690,7 +691,14 @@ class Controller:
             log("DRY-RUN", label, kwargs if kwargs else "")
 
     def _execute(self, msg: dict) -> None:
+        global _MAC_AX_WARNED
         t = msg.get("t")
+        if IS_MAC and not self.dry_run and not _MAC_AX_WARNED:
+            import input_ctl
+            if not input_ctl.accessibility_trusted():
+                _MAC_AX_WARNED = True
+                log("⚠️ macOS 辅助功能未授权：点击/键盘输入会被系统忽略；"
+                    "请到「系统设置 → 隐私与安全性 → 辅助功能」勾选 PocketDesk 并重启软件")
         if t == "move":
             dx = max(-2000, min(2000, int(msg.get("dx", 0))))
             dy = max(-2000, min(2000, int(msg.get("dy", 0))))

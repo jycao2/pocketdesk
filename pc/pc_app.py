@@ -1485,7 +1485,7 @@ class UpdateDialog(RoundDialog):
         self.progress.setVisible(False)
         v.addWidget(self.progress)
         self.status = self._text(
-            "将下载 macOS 安装镜像并打开，拖入「应用程序」即可完成升级" if IS_MAC
+            "将下载 macOS 安装镜像并打开，拖入「应用程序」完成升级；首次打开若被系统拦截，请在「系统设置 → 隐私与安全性 → 安全性」点「仍要打开」" if IS_MAC
             else "免安装版不做自动替换，请点「去下载」到发布页手动下载新版 exe 覆盖"
             if portable else "", "#8b9ab8")
         self.status.setWordWrap(True)
@@ -1575,9 +1575,9 @@ class UpdateDialog(RoundDialog):
             # macOS 不替换运行中的 .app：打开 dmg，由用户拖入「应用程序」完成升级
             try:
                 subprocess.Popen(["open", str(self._tmp_file)], shell=False)
-                self.status.setText("已下载并打开安装镜像，请将 PocketDesk 拖入「应用程序」")
+                self.status.setText("已下载并打开安装镜像，请将 PocketDesk 拖入「应用程序」；首次打开若提示无法验证，到「系统设置 → 隐私与安全性 → 安全性」点「仍要打开」")
                 self.install_btn.setText("完成")
-                Toast(self, "已将新版 dmg 下载到「下载」并打开，拖入应用程序即可升级").popup(4000)
+                Toast(self, "新版 dmg 已下载并打开，拖入「应用程序」；首次打开若被拦截，去「隐私与安全性」点「仍要打开」").popup(4000)
                 self.accept()
             except Exception as exc:
                 self._fail(f"已下载到「下载/{Path(self._tmp_file).name}」，请手动双击安装：{exc}")
@@ -2853,7 +2853,7 @@ class MainWindow(QMainWindow):
             cl, "软件更新",
             f"当前 v{app_version_short()}。"
             + ("本地构建的测试版（BETA），非正式发布包。" if srv.IS_BETA else "")
-            + ("下载 macOS 安装镜像（dmg）并打开，拖入「应用程序」完成升级" if IS_MAC
+            + ("下载 macOS 安装镜像（dmg）并打开，拖入「应用程序」完成升级；首次打开若被系统拦截，在「系统设置 → 隐私与安全性 → 安全性」点「仍要打开」" if IS_MAC
                else "启动时自动检查新版本，确认后自动下载并替换重启（安装版）" if IS_INSTALLED
                else "免安装版：检查到新版本后会跳转发布页手动下载覆盖"))
         up = FlatButton("检查更新")
