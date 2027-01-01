@@ -25,7 +25,9 @@ from input_ctl import enable_dpi_awareness
 from screen import capture as capture_screen
 
 IS_MAC = sys.platform == "darwin"
+IS_WIN = sys.platform == "win32"
 _MAC_AX_WARNED = False
+_WIN_SEND_WARNED = False
 
 ROOT = Path(__file__).resolve().parent.parent          # pc/
 PROJECT = ROOT.parent                                   # 仓库根目录
@@ -691,8 +693,11 @@ class Controller:
             log("DRY-RUN", label, kwargs if kwargs else "")
 
     def _execute(self, msg: dict) -> None:
-        global _MAC_AX_WARNED
+        global _MAC_AX_WARNED, _WIN_SEND_WARNED
         t = msg.get("t")
+        if IS_WIN and not self.dry_run:
+            import input_ctl
+            input_ctl.reset_send_error()
         if IS_MAC and not self.dry_run and not _MAC_AX_WARNED:
             import input_ctl
             if not input_ctl.accessibility_trusted():
@@ -762,6 +767,14 @@ class Controller:
             log("控制已恢复")
         else:
             self._record("unknown", t=t)
+        if IS_WIN and not self.dry_run and not _WIN_SEND_WARNED:
+            import input_ctl
+            err = input_ctl.last_send_error()
+            if err:
+                _WIN_SEND_WARNED = True
+                log(f"⚠️ Windows SendInput 被系统拒绝（错误码 {err}）："
+                    "若目标是管理员权限窗口，请以管理员身份运行 PocketDesk；"
+                    "若处于远程桌面 / 锁屏会话，请回到本机交互桌面再试")
 
     def _power(self, label: str, cmd: list[str]) -> None:
         """关机 / 休眠：执行后手机端连接会断开，仅由手机端二次确认后触发。"""

@@ -20,6 +20,20 @@
 
 ---
 
+## v1.0.53 — 2027-01-01
+
+### 改进
+
+- **Windows 多显示器绝对定位**：`move_abs` 补上 `MOUSEEVENTF_VIRTUALDESK`，与 `_screen_geometry()` 的虚拟桌面坐标严格对齐；屏幕宽高加兜底，避免极端分辨率下除以 0 把光标移到左上角
+- **Windows 源码运行图标**：`main()` 在创建 `QApplication` 前设置 AppUserModelID `PocketDesk.Desktop` 并调用 `app.setWindowIcon(app.ico)`，源码运行（`python pc_app.py`）时任务栏也显示 PocketDesk 图标，不再显示 Python / `.py` 文件图标，也不与其它 Python 进程合并分组；打包版 exe 图标不受影响
+- **Windows 输入故障诊断**：`SendInput` 返回值与 `GetLastError()` 首次被记录并在电脑端日志面板给出明确告警（管理员权限窗口 / 远程桌面 / 锁屏会话等场景），不再静默失败
+
+### 文档
+
+- 补充 Windows 点击完全无反应的排查章节（§4.8）、任务栏图标说明，以及 macOS Gatekeeper 首次放行与辅助功能授权指引
+
+---
+
 ## v1.0.52 — 2026-12-28
 
 ### 修复

@@ -59,7 +59,7 @@
 - 设置页「启动软件时自动开启服务」与「开机自动启动」是**两个独立 `ToggleSwitch`**，文案须明确区分（前者=打开软件时起服务，后者=登录系统时自动运行）；开机自启开启后由 `--boot` 静默最小化启动，不弹窗打断。macOS 文案为「登录 macOS 后自动运行……」，Windows 为「登录 Windows 后……」。
 - 屏幕实时刷新会在网络慢时自动降画质/分辨率，只弹一次「网络较慢，已自动降低画质以提升流畅度」提示，避免反复打扰；帧率显示在屏幕页底部时间与全屏右上角 `fsFps` 按钮上。
 - 弹窗确认走自定义 `RoundDialog` 子类，不用系统原生对话框。
-- **跨平台字体与图标**：QSS 字体栈 `'Microsoft YaHei UI','Segoe UI','PingFang SC','Helvetica Neue',sans-serif`，`main()` 里 Windows 设 `Microsoft YaHei UI`、macOS 设 `PingFang SC`；图标 `app_icon_path()` 在 macOS 优先 `app.icns`、找不到回退 `app.ico`。
+- **跨平台字体与图标**：QSS 字体栈 `'Microsoft YaHei UI','Segoe UI','PingFang SC','Helvetica Neue',sans-serif`，`main()` 里 Windows 设 `Microsoft YaHei UI`、macOS 设 `PingFang SC`；图标 `app_icon_path()` 在 macOS 优先 `app.icns`、找不到回退 `app.ico`；Windows 在 `main()` 里先设 AppUserModelID `PocketDesk.Desktop` 再 `app.setWindowIcon()`，保证源码运行时任务栏也显示 PocketDesk 图标。
 - **macOS 权限行**（设置页，仅 macOS 显示）：一行显示「辅助功能：已授权/未授权 · 屏幕录制：已授权/未授权」（全绿 `#4ade80`，否则黄 `#fbbf24`），配「打开系统设置」「重新检测」两个 `ghost` 按钮；状态检测在后台线程，UI 更新经 `QTimer.singleShot(0, …)` 回主线程。
 - **macOS 更新弹窗**：文案为「将下载 macOS 安装镜像并打开，拖入『应用程序』完成升级；首次打开若被系统拦截，请在『系统设置 → 隐私与安全性 → 安全性』点『仍要打开』」，按钮「下载安装镜像」；下载完成即 `open` dmg 并关闭弹窗，不显示「正在重启」。因发布包未做 Apple Developer ID 签名与公证，文案必须带上首次放行指引，避免用户卡在 Gatekeeper。
 

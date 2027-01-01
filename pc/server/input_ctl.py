@@ -21,6 +21,7 @@ MOUSEEVENTF_MIDDLEDOWN = 0x0020
 MOUSEEVENTF_MIDDLEUP = 0x0040
 MOUSEEVENTF_WHEEL = 0x0800
 MOUSEEVENTF_ABSOLUTE = 0x8000
+MOUSEEVENTF_VIRTUALDESK = 0x4000
 
 KEYEVENTF_EXTENDEDKEY = 0x0001
 KEYEVENTF_KEYUP = 0x0002
@@ -82,6 +83,8 @@ if IS_WINDOWS:
         _fields_ = [("type", wintypes.DWORD), ("u", _INPUTUNION)]
 
     _user32 = ctypes.WinDLL("user32", use_last_error=True)
+    _user32.SendInput.argtypes = [wintypes.UINT, ctypes.c_void_p, ctypes.c_int]
+    _user32.SendInput.restype = wintypes.UINT
 elif IS_MAC:
     # ---------- macOS Quartz CGEvent ----------
     # 只加载系统 framework，不依赖 pyobjc；PyInstaller 打包无需额外 wheel。
@@ -229,8 +232,8 @@ def _screen_geometry() -> tuple[int, int, int, int]:
     if IS_WINDOWS:
         x = _user32.GetSystemMetrics(76)
         y = _user32.GetSystemMetrics(77)
-        w = _user32.GetSystemMetrics(78) or _user32.GetSystemMetrics(0)
-        h = _user32.GetSystemMetrics(79) or _user32.GetSystemMetrics(1)
+        w = _user32.GetSystemMetrics(78) or _user32.GetSystemMetrics(0) or 1920
+        h = _user32.GetSystemMetrics(79) or _user32.GetSystemMetrics(1) or 1080
         return x, y, w, h
     if IS_MAC:
         ids = (ctypes.c_uint32 * 16)()
@@ -246,10 +249,27 @@ def _screen_geometry() -> tuple[int, int, int, int]:
     return 0, 0, 1920, 1080
 
 
+_LAST_SEND_ERR = 0
+
+
+def last_send_error() -> int:
+    """最近一次 Windows SendInput 失败时的 GetLastError（0 表示成功）；供服务端打诊断日志。"""
+    return _LAST_SEND_ERR
+
+
+def reset_send_error() -> None:
+    global _LAST_SEND_ERR
+    _LAST_SEND_ERR = 0
+
+
 def _send(*inputs: INPUT) -> int:
+    global _LAST_SEND_ERR
     if IS_WINDOWS:
         arr = (INPUT * len(inputs))(*inputs)
-        return _user32.SendInput(len(inputs), arr, ctypes.sizeof(INPUT))
+        ctypes.set_last_error(0)
+        sent = _user32.SendInput(len(inputs), arr, ctypes.sizeof(INPUT))
+        _LAST_SEND_ERR = 0 if sent == len(inputs) else ctypes.get_last_error()
+        return sent
     return len(inputs)  # macOS 走下方的 _mac_* 专用路径
 
 
@@ -346,7 +366,7 @@ def move_abs(nx: float, ny: float) -> None:
     x0, y0, w, h = _screen_geometry()
     px = x0 + max(0.0, min(1.0, nx)) * w
     py = y0 + max(0.0, min(1.0, ny)) * h
-    _send(_mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE,
+    _send(_mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
                  round(px * 65535 / max(w - 1, 1)),
                  round(py * 65535 / max(h - 1, 1))))
 

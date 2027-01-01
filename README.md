@@ -205,8 +205,10 @@ pocketdesk/
 - **公网屏幕帧率低 / 画面滞后**：公网每帧要付一次网络往返，新版已取消固定空等并按实测耗时自动降画质/分辨率（公网默认 720p / 50% 缩放）；想更流畅可在全屏右上角切 480p、屏幕页切 50%，右下角时间旁会显示实时 fps
 - **设置保存在哪**：`~/.pocketdesk/gui.json`；配对凭据在 `~/.pocketdesk/secret.json`；开机自启项 Windows 在注册表 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`（值名 `PocketDesk`），macOS 在 `~/Library/LaunchAgents/com.pocketdesk.app.plist`
 - **开机自启没反应**：确认设置页「开机自动启动」为开；安全软件可能拦截启动项；或直接运行 `"<安装目录>\PocketDesk.exe" --boot`（macOS：`/Applications/PocketDesk.app/Contents/MacOS/PocketDesk --boot`）自检（应最小化并自动起服务）。Windows 软件内开关与安装向导勾选项读写同一个注册表值
+- **Windows 任务栏显示 Python / .py 图标**：说明当前是源码运行（`python pc_app.py`），Windows 默认沿用解释器或 `.py` 文件关联图标；`main()` 已设 `SetCurrentProcessExplicitAppUserModelID("PocketDesk.Desktop")` 与 `QApplication.setWindowIcon(app.ico)`，任务栏会显示 PocketDesk 图标；发布包 exe 本身也由 `build_pc.py --icon app.ico` 内嵌图标
 - **macOS Dock / 访达图标是默认图标**：v1.0.51 的 macOS 打包漏传 `--icon app.icns`，只影响 `.app` 的 Finder/Dock 图标，不影响窗口内图标；重新打包发布后恢复
 - **macOS 首次打开提示「Apple 无法验证"PocketDesk"是否包含可能危害 Mac 安全的软件」**：这是 Gatekeeper 拦截未公证应用，不是病毒。macOS 15+ 右键「打开」通常无效：先双击触发提示点「完成」，再到「系统设置 → 隐私与安全性 → 安全性」找到「已阻止 PocketDesk 以保护你的 Mac」点「仍要打开」（首次尝试打开后约 1 小时内有效，超时重新双击触发），再确认「打开」并输入密码即可；更快的办法是挂载 dmg 前先执行 `xattr -dr com.apple.quarantine ~/Downloads/PocketDesk-v*-macos.dmg`（已拖入应用程序则对 `/Applications/PocketDesk.app` 执行），清掉下载隔离属性后即可直接双击打开；若提示已损坏，同样用此命令处理后再打开
+- **Windows 画面正常但点击/键盘没反应**：先看手机点屏幕时电脑光标动不动；光标不动时查电脑端日志面板是否出现「Windows SendInput 被系统拒绝（错误码 N）」。错误码 5 表示目标窗口是管理员权限、PocketDesk 是普通权限（UIPI 拦截），以管理员身份运行 PocketDesk 即可；另外确认没误点手机上的「紧急停止」、也不是在远程桌面/锁屏会话中。多显示器由 `MOUSEEVENTF_VIRTUALDESK` 统一到虚拟桌面坐标
 - **macOS 手机点不动 / 看不到画面**：画面能看但点击没反应，多半是「辅助功能」未授权（CGEvent 注入会被系统静默丢弃）；到 系统设置 → 隐私与安全性 → 辅助功能 勾选 PocketDesk，看不到画面则另外给「屏幕录制」授权。**授权后必须重启 PocketDesk**；ad-hoc 签名的包更新替换后 TCC 授权可能失效，需在辅助功能里取消勾选再重新勾上。源码运行则给终端授权；设置页可查看两项授权状态并一键打开系统设置，服务端日志也会在未授权时给出告警
 - **macOS 首次连接没反应**：系统会弹「允许传入网络连接」，点「允许」；误点拒绝可在 系统设置 → 网络 → 防火墙 放行
 

@@ -2,6 +2,7 @@
 """PocketDesk 桌面端：Qt 卡片式界面 + 本地控制服务。"""
 from __future__ import annotations
 
+import ctypes
 import html
 import json
 import os
@@ -3917,7 +3918,15 @@ def main() -> None:
     if after_update:
         _ulog(f"updated build started v{srv.APP_VERSION} pid={os.getpid()}")
     api = Api()
+    if IS_WIN:
+        # 源码运行（python pc_app.py）时 Windows 任务栏会沿用 python.exe / .py 的图标；
+        # 先设显式 AppUserModelID，再给 QApplication 设图标，任务栏才会显示 PocketDesk 图标
+        try:
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("PocketDesk.Desktop")
+        except Exception:
+            pass
     app = QApplication(sys.argv)
+    app.setWindowIcon(QIcon(str(app_icon_path())))
     app.setFont(QFont("PingFang SC" if IS_MAC else "Microsoft YaHei UI", 10))
     win = MainWindow(api)
     if boot:
